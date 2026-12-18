@@ -1162,13 +1162,23 @@ input {
   /* 上 6 下 6：入口补到 24px 高后行盒变成 24px，若仍留 10px 下边距整块会多出 4px，
      把首屏卡片数从 8 压到 7。压掉这 4px，口径区仍是 36px。 */
   padding: 6px 16px 6px;
+  /* flex 而不是 nowrap 文本流：实测 480 档下入口右边界 514px 越出段落 480px 达 34px，
+     被父级 overflow:hidden 直接裁掉——文字流里 nowrap 的摘要不缩，入口被挤出去就没有了。
+     改成 flex 后摘要自己吃掉剩余宽度并出省略号，入口始终留在段落内。
+     段落高恒 36px（24px 入口行 + 12px 上下内边距），不因是否出省略号变化。 */
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
   color: var(--text-secondary);
-  /* 摘要与入口必须同一行：入口换行会多出 20px，压缩就白做了。 */
-  white-space: nowrap;
+}
+
+.sub-scope-text > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 统计口径入口：文字链接，无边框无底色。
@@ -1178,7 +1188,9 @@ input {
      按《点击目标规范》§5 第 1 项补 min-height: 24px 与 6px 横padding，
      可点区 64×24 达标；不加边框不加底色，视觉上仍是文字链接。 */
   display: inline-block;
-  margin-left: 8px;
+  /* flex 行里不许被压缩：它一旦缩就会掉字。 */
+  flex: none;
+  margin-left: 0;
   padding: 0 6px;
   min-height: 24px;
   border: 0;
@@ -1190,7 +1202,6 @@ input {
   text-decoration: underline;
   text-underline-offset: 2px;
   white-space: nowrap;
-  vertical-align: middle;
 }
 
 .sub-scope-more:hover {

@@ -747,13 +747,21 @@
     var parts = [];
     if (d.ws) parts.push(d.ws + " 已归入");
     if (d.staging) parts.push(d.staging + " 待归入");
-    if (d.local) parts.push(d.local + " 本机");
+    // 措辞选「自装」而不是「本机」：实测两者自然宽完全相同（294px / 34 字符），
+    // 但「1 本机」读不出它指的是什么，「1 自装」能独立看懂是「自己装、没走订阅」。
+    // 不用「本地安装」：那一个多 2 字、宽 320px，会让 414 档重新出省略号。
+    if (d.local) parts.push(d.local + " 自装");
+    // 「N 个有必需依赖」这一组不放进摘要：实测 2/112 = 1.8%，低于 5% 的可见门槛，
+    // 多数机器上恒为 0、白占一句。它仍在展开后的全文里（subScopeFullText），
+    // 想看的人点「统计口径」就有。
+    // 分隔符统一用「 · 」而不是前面「，」后面「，」混排：
+    // 实测 4 组含必需依赖是 33 字符 / 286.4px，3 组是 29 字符 / 269.5px，
+    // 统一后 480 档（可用宽 376px）不出省略号。
     var tail = [];
-    if (d.refMiss) tail.push(d.refMiss + " 个有未找到的引用");
-    if (d.reqOk) tail.push(d.reqOk + " 个有必需依赖");
+    if (d.refMiss) tail.push(d.refMiss + " 处引用未找到");
     var head = parts.join(" · ");
     if (!tail.length) return head;
-    return (head ? head + "，" : "") + tail.join("，");
+    return (head ? head + " · " : "") + tail.join(" · ");
   }
 
   // 统计口径全文。数字与首屏同源，只是把「0 项」也写出来并补上免责说明。
