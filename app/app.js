@@ -592,6 +592,9 @@
     // 封面：实测 99 张比例 0.62–2.18（中位 1.00，78 张在 0.90–1.20）。
     // 固定 16:9 + cover 会把 0.62 的竖图裁掉 65%，那是把「省略号」从文字挪到图上。
     // 用 1:1 框 + contain + 留白板，任何比例都不丢内容。
+    // onerror 回退放在 renderSub 末尾用事件委托统一处理（见该函数尾部注释）：
+    // CDN 断网或图片 404 时不要让用户看到一个空灰框——空框读起来像「这张卡坏了」，
+    // 而实际只是没取到图。回退成与无图模组同一句「无封面」。
     var media = mod.previewUrl
       ? '<img src="' + esc(mod.previewUrl) + '" alt="" loading="lazy" decoding="async" />'
       : '<span class="sub-media-none">无封面</span>';
@@ -1610,6 +1613,24 @@
       state.subSearch = el.subSearch.value;
       renderSub();
     });
+
+    // 封面图加载失败的回退。挂在这里而不是 renderSub 里，有两个原因：
+    //   1. renderSub 在搜索分支有一条提前 return（约 889 行），写在函数尾部
+    //      会让搜索视图下的卡片拿不到回退；
+    //   2. renderSub 每次重绘都调用，在函数体里写 addEventListener 会重复绑定。
+    // error 事件不冒泡，所以必须用捕获阶段才收得到。
+    // 空灰框读起来像「这张卡坏了」，而实际只是没取到图，回退成与无图模组同一句「无封面」。
+    el.subRoot.addEventListener(
+      "error",
+      function (e) {
+        var node = e.target;
+        if (!node || node.tagName !== "IMG") return;
+        var box = node.parentNode;
+        if (!box || !box.classList || !box.classList.contains("sub-media")) return;
+        box.innerHTML = '<span class="sub-media-none">无封面</span>';
+      },
+      true
+    );
 
     // 订阅视图采用事件委托：分组、展开标签、展开整组、打开详情都在这里收。
     el.subRoot.addEventListener("click", function (e) {
