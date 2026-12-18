@@ -996,6 +996,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--port", type=int, default=4173)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--scan", action="store_true", help="启动前先扫一遍并刷新数据集")
+    parser.add_argument("--no-open", action="store_true", help="启动后不自动打开浏览器")
     args = parser.parse_args(argv)
 
     if not APP_DIR.exists():
@@ -1011,9 +1012,32 @@ def main(argv: Optional[List[str]] = None) -> int:
             flush=True,
         )
 
-    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"工坊星图已启动：http://{args.host}:{args.port}/", flush=True)
+    try:
+        httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    except OSError as exc:
+        # 端口被占用是最常见的首次启动失败（之前的实例没关、或别的程序占了）。
+        # 默认堆栈里是 socketserver.py 的路径，双击启动的人看不懂，这里换成人话。
+        if getattr(exc, "errno", None) in (48, 98, 10048):
+            print(f"端口 {args.port} 已经被占用。", flush=True)
+            print(f"可能是工坊星图已经在运行——先在浏览器打开 http://127.0.0.1:{args.port}/ 看看。", flush=True)
+            print(f"如果打不开，换一个端口启动：python3 server.py --port {args.port + 1}", flush=True)
+        else:
+            print(f"启动失败：{exc}", flush=True)
+        return 1
+
+    url = f"http://{args.host}:{args.port}/"
+    print(f"工坊星图已启动：{url}", flush=True)
     print("按 Ctrl+C 停止。", flush=True)
+
+    # 双击启动脚本的人不该还要手动复制链接，这里替他打开一次。
+    # 只在终端是交互式时打开：后台跑、被脚本管道调用时不弹浏览器。
+    if not args.no_open and sys.stdout.isatty():
+        try:
+            import webbrowser
+            threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+        except Exception:
+            pass
+
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

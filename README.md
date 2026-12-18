@@ -4,16 +4,45 @@
 
 ## 启动
 
+### 方式一：双击（推荐给朋友）
+
+| 系统 | 双击这个文件 |
+|---|---|
+| macOS | `启动.command`（首次若提示无法打开：右键 → 打开 → 仍要打开） |
+| Windows | `启动.bat` |
+
+浏览器会自动打开。关闭那个终端/命令行窗口即停止服务。
+
+### 方式二：命令行
+
 ```bash
-python3 server.py
+python3 server.py          # Windows 上是 python server.py
 ```
 
-浏览器打开 http://127.0.0.1:4173/
+然后打开 http://127.0.0.1:4173/
 
 首次启动会自动扫描一次本机模组。**扫描只读，不会修改任何游戏或模组文件。**
 
-换端口：`python3 server.py --port 8080`
-换游戏目录：`python3 server.py --starbound "/path/to/Starbound"`
+## 需要装什么
+
+只需要 **Python 3.9 或更高**，其余**零依赖**，不用 `pip install`、不用 Node、不用打包。
+
+- macOS：系统自带 python3，通常直接可用
+- Windows：到 https://www.python.org/downloads/ 安装，**安装时勾选 "Add Python to PATH"**
+
+## 参数
+
+```bash
+python3 server.py --port 8080      # 换端口（端口被占用时用）
+python3 server.py --host 0.0.0.0   # 允许局域网访问，同一 WiFi 下朋友能打开
+python3 server.py --scan           # 启动前强制重扫一次
+python3 server.py --no-open        # 不自动打开浏览器
+```
+
+游戏目录**自动发现**，通过 Steam 库路径查找，通常不需要手动指定。实测本机找到：
+`~/Library/Application Support/Steam/steamapps/workshop/content/211820`
+
+如果你的 Steam 装在非默认盘位，把游戏目录加入 Steam 库即可被识别。
 
 ## 它做什么
 
