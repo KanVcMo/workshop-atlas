@@ -1489,7 +1489,15 @@ input {
 }
 
 .sub-name {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  /* 中文名最多 2 行。实测 32 张卡里最极端的一张是 3 行中文 + 4 行原文（7 行标题），
+     把整行卡片撑到 265px，同排另外三张因此各空出 98–134px。
+     截到 2 行后，一屏内的内容量接近，等高对齐才不会读出大片空白。
+     行数变化只影响过长的名字，19 张 1 行的卡一字不动。 */
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
   font-size: var(--fs-body-ui);
   font-weight: 500;
   line-height: var(--lh-body-ui);
@@ -1498,7 +1506,13 @@ input {
 }
 
 .sub-name-orig {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  /* 原文副行最多 2 行。它是同一张卡的第二行信息，
+     4 行原文会把卡片推到 265px，且在 1:1 封面对齐下显得比中文名重。 */
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
   margin-top: 1px;
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
