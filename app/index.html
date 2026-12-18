@@ -36,6 +36,15 @@
         </div>
         <div class="topbar-actions">
           <button id="rescan" class="btn btn-quiet" type="button">重新扫描</button>
+          <!-- 字号三档：点一下循环 标准 → 大 → 更大。写文字「字」而不是图标，
+               因为图标要额外解释；这一个按钮的文案自身说明了它在调什么。 -->
+          <button
+            id="fs-toggle"
+            class="btn btn-icon btn-fs"
+            type="button"
+            aria-label="调整字号：标准"
+            title="调整字号：标准"
+          >字</button>
           <button id="theme-toggle" class="btn btn-icon" type="button" aria-label="切换深色模式" title="切换深色模式">
             <span id="theme-icon" aria-hidden="true"></span>
           </button>

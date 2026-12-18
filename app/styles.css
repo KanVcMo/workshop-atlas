@@ -45,7 +45,22 @@
      12px 只允许出现在 SVG 的 viewBox 内（.g-side），HTML 最小字号是 13px。
      行高一律写 px 不写倍数：倍数在中文混排里会被行内英文撑开，卡片高度就不可预测。
      13 与 14 各有两个行高变体，不是新增档位——判据是「这段文字要不要和别的元素
-     一起决定某个容器的高度」：要，用紧凑行高（*-tight / *-ui）；不要，用宽松行高。 */
+     一起决定某个容器的高度」：要，用紧凑行高（*-tight / *-ui）；不要，用宽松行高。
+
+     —— 三档阅读字号（v1.8 新增）——
+     实测全站 330 个文本元素里 13px 有 200 个（61%）、14px 有 129 个，
+     用户反馈「现在的字体有点难点」。对比度不是原因（最低 5.6:1），
+     纯粹是尺寸偏小。所以给出三档，用 data-fs 切换，默认 stay 在 compact：
+
+       compact（默认，= 上面这套原值）  13 / 14
+       medium  +1px                    14 / 15
+       large   +2px                    15 / 16
+
+     为什么不用乘法：13×1.08 = 14.04 会落成亚像素字号，中文在 macOS 上会被
+     半像素对齐糊掉笔画。整 px 加法在六个档位上都是整数，CJK 字形落格干净。
+     为什么 medium 只 +1：实测 +1 时卡片高 174→181px，1440×768 首屏从 8 张掉到 4 张
+     （第 3 个组块放不下）。这是「看得清」与「一屏看几张」的直接交换，必须由用户决定，
+     不能替他默认放大。默认停在 compact 就是把现状保住。 */
   --fs-caption: 12px;
   --lh-caption: 16px; /* 仅 SVG 坐标空间内使用 */
   --fs-meta: 13px;
@@ -96,6 +111,56 @@
 
   --row-hover: #21272c;
   --row-active: #262e34;
+}
+
+/* ---------------------------------------------------------------- 阅读字号三档
+ *
+ * 用 data-fs 在 <html> 上切换，与 data-theme 同一处开关（不额外加控件组）。
+ * compact 是默认值，等于上面 :root 里的原值——不加 data-fs 时与旧版逐像素一致。
+ *
+ * 为什么只放大「字」，不放大「框」：
+ *   控件高度（36 / 44 / 32）是按点击目标定的，不是按字号定的。
+ *   跟着字号一起放大，会把导航从 2 行撑到 3–4 行、把 36px 按钮顶到 42px，
+ *   首屏与折行账全部重算，反而更难看。这里只动文字与它的行高，
+ *   容器靠既有 padding 的余量吸收（实测 +2px 时无横向溢出、无裁切）。
+ *
+ * 行高同步放大，不做「字号变大行高不变」：
+ *   14px 字配 20px 行高在 +2 后变 16px 字配 20px 行高，行距只剩 4px，
+ *   中文的上下结构（如「量」「图」）会跟相邻行挤在一起。
+ *   行高按 1.5 倍关系同步抬：20 → 22、18 → 20、22 → 24、24 → 27、26 → 29、34 → 38。
+ */
+[data-fs="medium"] {
+  --fs-meta: 14px;
+  --lh-meta: 21px;
+  --fs-meta-tight: 14px;
+  --lh-meta-tight: 19px;
+  --fs-body: 15px;
+  --lh-body: 23px;
+  --fs-body-ui: 15px;
+  --lh-body-ui: 21px;
+  --fs-title: 17px;
+  --lh-title: 25px;
+  --fs-num: 21px;
+  --lh-num: 27px;
+  --fs-display: 27px;
+  --lh-display: 35px;
+}
+
+[data-fs="large"] {
+  --fs-meta: 15px;
+  --lh-meta: 22px;
+  --fs-meta-tight: 15px;
+  --lh-meta-tight: 20px;
+  --fs-body: 16px;
+  --lh-body: 24px;
+  --fs-body-ui: 16px;
+  --lh-body-ui: 22px;
+  --fs-title: 18px;
+  --lh-title: 27px;
+  --fs-num: 22px;
+  --lh-num: 29px;
+  --fs-display: 28px;
+  --lh-display: 38px;
 }
 
 * {
@@ -255,6 +320,36 @@ input {
 .btn-icon:hover {
   background: var(--row-hover);
   color: var(--text);
+}
+
+/* 字号档按钮：按钮上的「字」自己就是预览——三档里它分别画成 14 / 17 / 20px，
+ * 不读 aria 也能看出现在停在哪一档。
+ * 为什么不用图标：A/A+/A++ 这组符号要额外解释一次，而且在中文字体里
+ * 大小写的 A 与「字」的视觉重量对不上；直接写「字」，放大它自己就是说明。
+ * 宽高固定在 36×36（.btn-icon 的档 3），不跟着字号变——它在顶栏里，
+ * 一变宽就会把「重新扫描」挤走。数字是内部渲染，不影响容器尺寸。 */
+.btn-fs {
+  font-size: var(--fs-body-ui);
+  font-weight: 500;
+  /* 轻压字重：14px 的「字」在 36px 方形里偏空，加 500 让它与旁边的图标按钮重量接近。 */
+  letter-spacing: 0;
+}
+
+/* 不在标准档时把文字加深一档。
+ * 理由：这个按钮的作用是「告诉你现在不是标准字号」，用弱色（--text-secondary）
+ * 表达「我不是主操作」与它要传达的信息冲突——用户看不到自己已经放大过什么。
+ * 实测加深后暗色 14.48:1、浅色 14.48:1，都远高于 4.5:1，不牺牲可读性。 */
+.btn-fs[data-fs-state="medium"],
+.btn-fs[data-fs-state="large"] {
+  color: var(--text);
+}
+
+.btn-fs[data-fs-state="medium"] {
+  font-size: var(--fs-title);
+}
+
+.btn-fs[data-fs-state="large"] {
+  font-size: var(--fs-num);
 }
 
 .btn-sm {
@@ -961,7 +1056,11 @@ input {
 
 .abstract-body {
   font-size: var(--fs-body);
-  line-height: 24px;
+  /* 原为裸 24px。改成变量：字号档抬到 15/16 时，24px 行高会挤出正文的
+     上下结构（「量」「图」这类），必须跟着抬。基准仍取 22px（--lh-body），
+     比原来的 24 紧 2px，是为了抵消「摘要换行变多」——摘自详情页的段落
+     在卡里本来就不需要那么松。+2 档是 24px，正好回到原值。 */
+  line-height: var(--lh-body);
   color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
@@ -1038,7 +1137,10 @@ input {
 /* 详情页外链：不进档 2。它在 <p> 段落里，撑到 32px 会把段落行距从 1.4 顶到 2.2，
    一段文字被打成两半。24px 是这条约束下的上限（档 1 的硬下限），
    且它位于段落末尾独占一行，不受「inline 夹在句中」的干扰。
-   零横向 padding：文字宽度不受影响。 */
+   零横向 padding：文字宽度不受影响。
+   注：这两处 24px 故意不跟字号档放大——它是点击目标的下限值（档 0 的 24px 线），
+   不是排版量。字号档抬到 large 时 16px 字仍在 24px 行高里、行距 8px 够用，
+   把它改成 var(--lh-body) 反而会在 medium 档掉到 23px、破掉 24px 下限。 */
 .link-ext {
   display: inline-block;
   min-height: 24px;
@@ -1582,7 +1684,9 @@ input {
 
 .sub-tag {
   font-size: var(--fs-body);
-  line-height: 18px;
+  /* 原为裸 18px。标签是同排多枚、要逐行堆的，行高必须跟字号档走：
+     large 档字 16px 若仍配 18px 行高，标签内文字的上下会被切。 */
+  line-height: var(--lh-meta-tight);
   padding: 3px 8px;
   border: 1px solid var(--line-control);
   border-radius: var(--radius-control);

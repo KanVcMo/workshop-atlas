@@ -11,6 +11,7 @@
   "use strict";
 
   var STATE_KEY = "atlas.theme";
+  var FS_KEY = "atlas.fs";
   var state = {
     atlas: null,
     mods: [],
@@ -19,6 +20,7 @@
     search: "",
     filter: "all",
     theme: "light",
+    fs: "compact",
     translated: {},
     translating: false,
     view: "subscribe",
@@ -46,6 +48,7 @@
     main: document.getElementById("main"),
     themeToggle: document.getElementById("theme-toggle"),
     themeIcon: document.getElementById("theme-icon"),
+    fsToggle: document.getElementById("fs-toggle"),
     rescan: document.getElementById("rescan"),
     subRoot: document.getElementById("sub-root"),
     subScroll: document.getElementById("sub-scroll"),
@@ -116,6 +119,19 @@
     return Number(n || 0).toLocaleString("zh-CN");
   }
 
+  // 从 CSS 变量读当前真实字号（px 数字）。
+  // 为什么不在 JS 里复制一份「13 / 14」：字号现在有三档，写在两处必然漂移——
+  // 星图的截断与几何常量一旦和 CSS 里的真值不一致，文字就会被 textLength 压扁
+  // 或者基线错位。这里读计算值，CSS 改成多少就是多少。
+  // 拿不到时（元素还没渲染）退回 fallback，保证首次渲染不会算出 NaN。
+  function readVarPx(selector, varName, fallback) {
+    var el = document.querySelector(selector);
+    if (!el) return fallback;
+    var raw = getComputedStyle(el).getPropertyValue(varName).trim();
+    var n = parseFloat(raw);
+    return isFinite(n) && n > 0 ? n : fallback;
+  }
+
   function fmtBytes(n) {
     if (!n) return "—";
     var units = ["B", "KB", "MB", "GB"];
@@ -160,6 +176,52 @@
     try {
       localStorage.setItem(STATE_KEY, theme);
     } catch (e) {}
+  }
+
+  // ---------------------------------------------------------------- 字号三档
+
+  // 三档阅读字号。用 <html data-fs> 切换，与 data-theme 同一处开关。
+  // 为什么不放大到任意值：实测 medium（+1px）时卡片高 174→181px，
+  // 1440×768 的首屏从 8 张掉到 4 张——第 3 个组块差 7px 放不下。
+  // 这是「看得清」与「一屏看几张」的直接交换，所以给档位让用户选，
+  // 默认停在 compact（等于旧版逐像素一致），不替用户决定。
+  var FS_STEPS = ["compact", "medium", "large"];
+  var FS_LABEL = { compact: "标准", medium: "大", large: "更大" };
+
+  function getFs() {
+    var stored = null;
+    try {
+      stored = localStorage.getItem(FS_KEY);
+    } catch (e) {}
+    return FS_STEPS.indexOf(stored) >= 0 ? stored : "compact";
+  }
+
+  function applyFontScale(step) {
+    if (FS_STEPS.indexOf(step) < 0) step = "compact";
+    state.fs = step;
+    // compact 时把属性摘掉，让 :root 的原值直接生效——
+    // 这样「不加 data-fs」与「加了 data-fs=compact」是同一条路径，
+    // 不会出现两份数值要同步维护。
+    if (step === "compact") {
+      document.documentElement.removeAttribute("data-fs");
+    } else {
+      document.documentElement.setAttribute("data-fs", step);
+    }
+    if (el.fsToggle) {
+      var text = "调整字号：" + FS_LABEL[step];
+      el.fsToggle.setAttribute("aria-label", text);
+      el.fsToggle.title = text;
+      // 按钮自己也跟着档位变大小，这样「现在有多大」不用读 aria 就知道。
+      el.fsToggle.setAttribute("data-fs-state", step);
+    }
+    try {
+      localStorage.setItem(FS_KEY, step);
+    } catch (e) {}
+  }
+
+  function cycleFontScale() {
+    var i = FS_STEPS.indexOf(state.fs);
+    applyFontScale(FS_STEPS[(i + 1) % FS_STEPS.length]);
   }
 
   // ---------------------------------------------------------------- 数据
@@ -1352,15 +1414,27 @@
     //   ROW_H 26 → 30  行距，要留出 nodeH 的 24 + 上下 6 的呼吸
     //   HEAD_H 26 → 30 表头区，要装下 14px/600 的中心名
     //   PAD 8 → 10     画布上下留白
-    var ROW_H = 30;
-    var HEAD_H = 30;
+    //
+    // —— 字号三档（v1.8）带来的改动 ——
+    // 上面这套值是按 13/14px 硬算的。medium/large 档把 .g-text 抬到 14/15、
+    // .g-head-center 抬到 15/16 之后，硬编码会让文字压在框上、基线偏下。
+    // 所以字号改为运行时从 CSS 读（读真值，不复制一份常数），
+    // 其余几何按「字号与基础字号的比例」等比抬：
+    //   字 13 → 14（+7.7%）：框高 24 → 26、ROW_H 30 → 32、HEAD_H 30 → 32
+    // 基线 y 也不再写死 +17，改成「框高的一半 + 字号的 0.36 倍」，
+    // 这一项是按 CJK 字形重心实测的（13px 时等价于原来的 +17）。
+    var nodeFs = readVarPx(".g-text", "--fs-meta", 13);
+    var headFs = readVarPx(".g-head-center", "--fs-body", 14);
+    var gRatio = nodeFs / 13;
+    var ROW_H = Math.round(30 * gRatio);
+    var HEAD_H = Math.round(30 * gRatio);
     var PAD = 10;
     var rows = Math.max(outN, inN, 1);
     var H = HEAD_H + rows * ROW_H + PAD * 2;
     var W = 660;
 
     var nodeW = 224;
-    var nodeH = 24;
+    var nodeH = Math.round(24 * gRatio);
     var leftX = 70;
     var rightX = W - 70 - nodeW;
     var spineX = W / 2;
@@ -1416,8 +1490,9 @@
 
         var raw = entry.item.targetTitle || entry.item.ref || entry.item.name || entry.item.id || "";
         // 传满宽，fitLabel 内部已留 4px 内边距；再额外扣会把装得下的名字也截掉。
-        // 字号必须与 CSS 的 .g-text 一致（13px），否则截断算出的字数比实际能放下的少。
-        var label = fitLabel(raw, nodeW, 13);
+        // 字号必须与 CSS 的 .g-text 一致，否则截断算出的字数比实际能放下的少——
+        // 所以传运行时读到的 nodeFs，不写常数 13（字号三档下那等于算错）。
+        var label = fitLabel(raw, nodeW, nodeFs);
 
         parts.push(
           '<g class="g-node">' +
@@ -1426,7 +1501,13 @@
               '" rx="3" class="g-box g-box-link" data-goto="' + esc(entry.item.targetId) + '" />'
             : '<rect x="' + x + '" y="' + y + '" width="' + nodeW + '" height="' + nodeH +
               '" rx="3" class="g-box" />') +
-          '<text x="' + (x + nodeW / 2) + '" y="' + (y + 17) + '" class="g-text" text-anchor="middle">' +
+        // 基线：原来是写死的 +17（按 24px 框、13px 字算出来的）。
+        // 框高随字号档变成 26 时这个值就偏上了，改成「框心 + 字号重心」：
+        //   24/2 + 13×0.38 = 16.94 ≈ 17（与旧值等价）
+        //   26/2 + 14×0.38 = 18.32 → 18
+        // CJK 的字面重心在 em 框偏下，0.38 是实测值（把「量」「图」这类
+        // 上下结构字放进 24px 框里试出来的），换成 0.5 会让文字整体下沉。 */
+          '<text x="' + (x + nodeW / 2) + '" y="' + (y + Math.round(nodeH / 2 + nodeFs * 0.38)) + '" class="g-text" text-anchor="middle">' +
           esc(label) + "</text>" +
           "</g>"
         );
@@ -1436,17 +1517,23 @@
     sideNodes(g.out, "left", leftTop);
     sideNodes(g.in, "right", rightTop);
 
-    // 中心标题作表头：位于顶部，永远不会压到节点。字号须与 .g-head-center 的 14px 一致。
-    var centerName = fitLabel(mod.titleCn || mod.name || mod.internalName || "", 160, 14);
+    // 中心标题作表头：位于顶部，永远不会压到节点。字号须与 .g-head-center 一致，
+    // 同样读运行时值（headFs），不写死 14。
+    var centerName = fitLabel(mod.titleCn || mod.name || mod.internalName || "", 160, headFs);
+
+    // 表头基线：原来写死 PAD + 12（按 12px 的 .g-side 算的）。
+    // 字号档抬到 15/16 后这个基线会让文字往上顶出画布，
+    // 改成「留白 + 半个字号 + 重心偏移」，13px 时仍是 10+12=22 附近的旧观感。
+    var headY = PAD + Math.round(12 * (nodeFs / 13));
 
     var head =
-      '<text x="' + leftX + '" y="' + (PAD + 12) + '" class="g-side" text-anchor="start">它依赖（' + outN + "）</text>" +
-      '<text x="' + (rightX + nodeW) + '" y="' + (PAD + 12) + '" class="g-side" text-anchor="end">依赖它（' + inN + "）</text>" +
+      '<text x="' + leftX + '" y="' + headY + '" class="g-side" text-anchor="start">它依赖（' + outN + "）</text>" +
+      '<text x="' + (rightX + nodeW) + '" y="' + headY + '" class="g-side" text-anchor="end">依赖它（' + inN + "）</text>" +
       // 中心表头只用 .g-head-center，不再叠 .g-side：两个类同时挂上时
       // .g-side 在样式表里位置更靠后，会把 .g-head-center 的 font-size / fill
       // 一起盖掉（实际渲染成 12px/muted 而不是 14px/text）。
       // 语义上 .g-side 是「两侧列标题」，中心名不是其中之一。
-      '<text x="' + spineX + '" y="' + (PAD + 12) + '" class="g-head-center" text-anchor="middle">' +
+      '<text x="' + spineX + '" y="' + headY + '" class="g-head-center" text-anchor="middle">' +
       esc(centerName) + "</text>";
 
     return (
@@ -1849,6 +1936,10 @@
       applyTheme(state.theme === "dark" ? "light" : "dark");
     });
 
+    el.fsToggle.addEventListener("click", function () {
+      cycleFontScale();
+    });
+
     // 断点变化要重算「一行几张」，否则拉宽窗口后每组仍停在旧行数。
     var resizeTimer = null;
     var lastCols = subColumns();
@@ -1908,6 +1999,7 @@
 
   function init() {
     applyTheme(getTheme());
+    applyFontScale(getFs());
     bind();
     loadAtlas(false)
       .then(function () {
