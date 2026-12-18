@@ -1171,7 +1171,14 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*args, directory=str(APP_DIR), **kwargs)
 
     def log_message(self, fmt: str, *args) -> None:
-        if "/api/" in (args[0] if args else ""):
+        # send_error() 走的是 "code %d, message %s" 这条格式，此时 args[0] 是
+        # HTTPStatus 枚举而不是字符串，直接做 `in` 判断会抛
+        # TypeError: argument of type 'HTTPStatus' is not iterable。
+        # 而 send_error() 自己又要调 log_error() → log_message()，于是任何一个
+        # 404（浏览器自动请求 favicon.ico 就会）都会让日志函数炸掉，把整条
+        # traceback 打满终端。这里先 str() 再判，只影响判断、不影响输出格式。
+        head = str(args[0]) if args else ""
+        if "/api/" in head:
             sys.stderr.write("  %s\n" % (fmt % args))
 
     def _json(self, payload: Any, status: int = 200) -> None:
@@ -1247,6 +1254,14 @@ class Handler(SimpleHTTPRequestHandler):
 
         if path in ("/", ""):
             self.path = "/index.html"
+
+        # 浏览器会无条件来要 /favicon.ico，即使页面里已经声明了图标。
+        # 这里直接给 204，别让它走静态文件 404 分支（少一次报错、少一处噪音）。
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
 
         return super().do_GET()
 
