@@ -275,12 +275,28 @@ def build_atlas(report: Dict[str, Any], enrich_workshop: bool = False, limit: in
     ws_meta: Dict[str, Dict[str, Any]] = _load_ws_meta_cache()
 
     # 订阅清单：读本机 acf 文件，纯本地读取，不走网络。
-    subs_state: Dict[str, Any] = {}
+    # 多游戏各自有独立的 acf，所以要按游戏分别读，再按 fileid 合并。
+    # 跨游戏 fileid 撞号概率极低，且这里只用它做「订阅状态」查询，不做跨游戏关联。
+    subs_items: Dict[str, Dict[str, Any]] = {}
     try:
-        subs_state = read_subscriptions()
+        games_in_report = sorted({m.get("game") for m in mods_raw if m.get("game")})
+        appids: List[str] = []
+        for game_id in games_in_report:
+            appid = _app_id_for_game(game_id)
+            if appid:
+                appids.append(appid)
+        # 至少保留默认 Starbound 的行为，避免 mods 为空时读不到订阅表。
+        if not appids:
+            appids = ["211820"]
+        for appid in dict.fromkeys(appids):
+            state = read_subscriptions(appid)
+            for fid, rec in (state.get("items") or {}).items():
+                # 同一 fileid 在多个 acf 出现时，优先「已落地」那条。
+                prev = subs_items.get(fid)
+                if prev is None or (not prev.get("installed") and rec.get("installed")):
+                    subs_items[fid] = rec
     except Exception:
-        subs_state = {}
-    subs_items: Dict[str, Dict[str, Any]] = subs_state.get("items") or {}
+        subs_items = {}
 
     # 标题译名：**只读本地缓存，构建时不发网络请求**。
     # 原因：构建/扫描必须是确定性的，不能因为翻译接口挂了就整体失败或拖到几十秒。
@@ -337,7 +353,13 @@ def build_atlas(report: Dict[str, Any], enrich_workshop: bool = False, limit: in
         mods.append({
             "id": mid,
             "game": game,
-            "appId": str(m.get("appId") or ws.get("appId") or ""),
+            # appId 必须按游戏推导：ModRecord 里没有 appId 字段，旧代码
+            # `m.get("appId")` 恒为 None，导致 100 个模组的 appId 全为空字符串，
+            # 前端「在创意工坊查看」链接条件 `… && mod.appId` 永不成立、一次都不渲染。
+            # 这里补上按 game 反查的 appid，字段形状保持不变（仍是字符串）。
+            "appId": str(
+                m.get("appId") or _app_id_for_game(game) or ws.get("appId") or ""
+            ),
             "source": m.get("source"),
             "sourceId": m.get("sourceId"),
             "name": m.get("friendlyName") or m.get("name"),
@@ -365,6 +387,12 @@ def build_atlas(report: Dict[str, Any], enrich_workshop: bool = False, limit: in
             "subscribed": bool(subrec.get("subscribed")),
             "downloadPresent": bool(subrec.get("downloadPresent")),
             "updatePending": bool(subrec.get("updatePending")),
+            # 新增（附加字段，不改既有形状）：
+            # Installed 区块有记录 = 已落地；只在 Details 里 = 已订阅待落地。
+            # Unturned 12 个模组全部处于「待落地」，必须让界面能说出来。
+            "installed": bool(subrec.get("installed")),
+            "landingState": subrec.get("landingState") or "",
+            "downloadProgress": subrec.get("downloadProgress") or 0,
             "sizeOnDisk": subrec.get("sizeOnDisk") or 0,
             "enabled": bool(m.get("enabled")),
             "package": {
@@ -404,7 +432,12 @@ def build_atlas(report: Dict[str, Any], enrich_workshop: bool = False, limit: in
     summary = report.get("summary", {})
     games_meta = []
     by_game = summary.get("byGame", {})
-    labels = {"starbound": "Starbound", "gmod": "Garry's Mod", "tmod": "tModLoader"}
+    labels = {
+        "starbound": "Starbound",
+        "gmod": "Garry's Mod",
+        "tmod": "tModLoader",
+        "unturned": "Unturned",
+    }
     for gid, stats in by_game.items():
         games_meta.append({
             "id": gid,
@@ -512,40 +545,97 @@ def _parse_acf_pairs(text: str, depth: int = 0) -> Tuple[Dict[str, Any], int]:
     return tree, i
 
 
+def _game_for_app_id(app_id: str) -> Optional[str]:
+    """按 appid 反查我们在 GAME_SPECS 里注册的游戏 id。
+
+    旧实现把 `only_games=["starbound"]` 写死在 read_subscriptions 里，
+    `app_id` 参数收下却被忽略，所以永远只读 211820 的 acf。这里改成真按
+    app_id 定位，Unturned（304930）之类的新游戏才能读到自己的订阅表。
+    """
+    from atlas_scanner.discovery import GAME_SPECS
+
+    wanted = str(app_id or "").strip()
+    if not wanted:
+        return None
+    for game_id, spec in GAME_SPECS.items():
+        if str(spec.get("appid") or "") == wanted:
+            return game_id
+    return None
+
+
+def _app_id_for_game(game_id: str) -> Optional[str]:
+    """按游戏 id 取 appid，用于按游戏读各自的订阅表。"""
+    from atlas_scanner.discovery import GAME_SPECS
+
+    spec = GAME_SPECS.get(str(game_id or ""))
+    return str(spec.get("appid")) if spec and spec.get("appid") else None
+
+
 def read_subscriptions(app_id: str = "211820") -> Dict[str, Any]:
     """读取本机该游戏的订阅清单。
 
-    来源是 `<library>/steamapps/workshop/appworkshop_<appid>.acf` 的
-    `WorkshopItemsInstalled` 区块。实测该文件**没有任何启停标志**
-    （无 enabled / disabled 字段），所以只能知道「订阅了」，不能知道「启用了」。
-    这一点必须在界面上说清，不能编造一个开关。
+    来源是两个区块的并集，来自 `<library>/steamapps/workshop/appworkshop_<appid>.acf`：
 
-    同时给出已安装目录是否存在，用于识别「订阅了但文件不在」的异常态。
+      - `WorkshopItemsInstalled`：**已落地**的条目，带实际占用大小
+      - `WorkshopItemDetails`：**已订阅**的条目，带下载进度字段
+
+    实测 Unturned 的 acf 里 `WorkshopItemsInstalled` 是空区块、条目全在
+    `WorkshopItemDetails`，SizeOnDisk 为 0、NeedsDownload 为 1。旧实现只读
+    Installed，对 Unturned 会返回 0 条订阅——这就是必须做并集的原因。
+    Starbound 那边两个区块都有内容，所以这个缺陷一直没暴露。
+
+    该文件**没有任何启停标志**（无 enabled / disabled 字段），所以只能知道
+    「订阅了」，不能知道「启用了」。这一点必须在界面上说清，不要编造开关。
     """
     from atlas_scanner import discovery
 
-    result: Dict[str, Any] = {"appId": app_id, "items": {}, "source": "", "ok": False}
+    result: Dict[str, Any] = {
+        "appId": str(app_id),
+        "items": {},
+        "source": "",
+        "ok": False,
+        "installedCount": 0,
+        "detailsCount": 0,
+    }
+    game_id = _game_for_app_id(app_id)
     try:
-        env = discovery.discover_environment(only_games=["starbound"])
+        env = discovery.discover_environment(only_games=[game_id] if game_id else None)
     except Exception:
         return result
 
-    game_env = env.games.get("starbound")
-    if not game_env:
+    game_env = env.games.get(game_id) if game_id else None
+    if game_env is None:
         return result
 
     workshop_dirs = list(getattr(game_env, "workshop_dirs", []) or [])
-    had_file = False
-    downloaded = set()
-    for root in workshop_dirs:
-        try:
-            for child in root.iterdir():
-                if child.is_dir() and child.name.isdigit():
-                    downloaded.add(child.name)
-        except OSError:
-            pass
 
+    # workshop_dirs 里既有 content/<appid>（已落地）也有 downloads/<appid>（仅暂存）。
+    # 用上一级目录名区分：实测 Unturned 的 content 为空、数据全在 downloads，
+    # 只看 content 会全员误报「文件不在」。
+    content_roots: List[Path] = []
+    staging_roots: List[Path] = []
     for root in workshop_dirs:
+        parent_name = root.parent.name.lower()
+        if parent_name == "content":
+            content_roots.append(root)
+        elif parent_name == "downloads":
+            staging_roots.append(root)
+
+    landed_fileids: set = set()
+    staged_fileids: set = set()
+    for roots, bucket in ((content_roots, landed_fileids), (staging_roots, staged_fileids)):
+        for root in roots:
+            try:
+                for child in root.iterdir():
+                    if child.is_dir() and child.name.isdigit():
+                        bucket.add(child.name)
+            except OSError:
+                pass
+    # 两处任一存在即认为文件在本地；同时保留「只在暂存区」的信息。
+    downloaded = landed_fileids | staged_fileids
+
+    had_file = False
+    for root in content_roots + staging_roots:
         # root 形如 `<library>/steamapps/workshop/content/<appid>`，
         # acf 在 `steamapps/workshop/` 下，所以要从 root 往上退两级再定位，
         # 直接取 root.parent 会落到 content/ 目录，找不到文件。
@@ -562,21 +652,46 @@ def read_subscriptions(app_id: str = "211820") -> Dict[str, Any]:
             tree, _ = _parse_acf_pairs(acf.read_text(encoding="utf-8", errors="ignore"))
         except OSError:
             continue
-        installed = (tree.get("AppWorkshop") or {}).get("WorkshopItemsInstalled") or {}
-        details = (tree.get("AppWorkshop") or {}).get("WorkshopItemDetails") or {}
-        for fid, rec in installed.items():
-            if not str(fid).isdigit():
-                continue
+        app_block = tree.get("AppWorkshop") or {}
+        installed = app_block.get("WorkshopItemsInstalled") or {}
+        details = app_block.get("WorkshopItemDetails") or {}
+        result["installedCount"] = sum(1 for fid in installed if str(fid).isdigit())
+        result["detailsCount"] = sum(1 for fid in details if str(fid).isdigit())
+
+        # 区块并集：Installed ∪ Details。
+        # Installed 有 → 已落地；Details 有而 Installed 无 → 已订阅但待落地。
+        all_ids = sorted(
+            {str(fid) for fid in installed if str(fid).isdigit()}
+            | {str(fid) for fid in details if str(fid).isdigit()}
+        )
+        for fid in all_ids:
+            rec = installed.get(fid) or {}
             det = details.get(fid) or {}
-            result["items"][str(fid)] = {
-                "fileId": str(fid),
+            is_installed = fid in installed
+            bytes_to = int(det.get("BytesToDownload") or 0)
+            bytes_done = int(det.get("BytesDownloaded") or 0)
+            result["items"][fid] = {
+                "fileId": fid,
                 "subscribed": True,
-                "downloadPresent": str(fid) in downloaded,
+                # 是否已落地：以 WorkshopItemsInstalled 为准，那是 Steam 的落地记录。
+                "installed": bool(is_installed),
+                # 落地状态用中文语义标签，前端直接显示，不要包装成启停开关。
+                "landingState": "已订阅，已落地" if is_installed else "已订阅，待落地",
+                "downloadPresent": fid in downloaded,
+                "downloadPresentInStaging": fid in staged_fileids and fid not in landed_fileids,
                 "sizeOnDisk": int(rec.get("size") or 0),
                 "timeUpdated": int(rec.get("timeupdated") or 0),
                 "manifest": rec.get("manifest") or "",
                 "latestTimeUpdated": int(det.get("latest_timeupdated") or 0),
                 "latestManifest": det.get("latest_manifest") or "",
+                # 下载进度：Unturned 实测 11 项 0%、1 项 66%、1 项 100%。
+                "bytesDownloaded": bytes_done,
+                "bytesToDownload": bytes_to,
+                "downloadProgress": (
+                    round(bytes_done / bytes_to, 4)
+                    if bytes_to > 0
+                    else (1.0 if is_installed else 0.0)
+                ),
             }
         result["source"] = str(acf)
         break
@@ -593,7 +708,52 @@ def read_subscriptions(app_id: str = "211820") -> Dict[str, Any]:
                 stale += 1
                 rec["updatePending"] = True
         result["updatePending"] = stale
+        # 待落地 = 订阅了但 WorkshopItemsInstalled 里没有。
+        result["pendingLanding"] = sum(
+            1 for rec in result["items"].values() if not rec.get("installed")
+        )
     return result
+
+
+def _read_all_subscriptions() -> Dict[str, Any]:
+    """读取所有已注册游戏的订阅表并合并成一份。
+
+    不传 appId 时的默认行为。各游戏的 acf 相互独立，合并后按 fileid 索引；
+    同一 fileid 冲突时优先「已落地」的那条。
+    """
+    from atlas_scanner.discovery import GAME_SPECS
+
+    merged: Dict[str, Dict[str, Any]] = {}
+    sources: List[str] = []
+    per_game: Dict[str, int] = {}
+    for game_id, spec in GAME_SPECS.items():
+        app_id = str(spec.get("appid") or "")
+        if not app_id:
+            continue
+        try:
+            state = read_subscriptions(app_id)
+        except Exception:
+            continue
+        items = state.get("items") or {}
+        if not items:
+            continue
+        per_game[game_id] = len(items)
+        if state.get("source"):
+            sources.append(str(state["source"]))
+        for fid, rec in items.items():
+            prev = merged.get(fid)
+            if prev is None or (not prev.get("installed") and rec.get("installed")):
+                merged[fid] = rec
+    return {
+        "appId": "",
+        "items": merged,
+        "source": sources[0] if len(sources) == 1 else "; ".join(sources),
+        "ok": bool(merged),
+        "installedCount": sum(1 for rec in merged.values() if rec.get("installed")),
+        "detailsCount": len(merged),
+        "pendingLanding": sum(1 for rec in merged.values() if not rec.get("installed")),
+        "byGame": per_game,
+    }
 
 
 def sync_metadata(rebuild: bool = False) -> Dict[str, Any]:
@@ -959,7 +1119,13 @@ class Handler(SimpleHTTPRequestHandler):
 
         if path == "/api/subscriptions":
             try:
-                self._json(read_subscriptions((query.get("appId") or ["211820"])[0]))
+                # 不传 appId 时读所有已注册游戏的订阅表并合并，
+                # 否则接上 Unturned 后前端拿默认值只能看到 Starbound。
+                app_param = (query.get("appId") or [""])[0].strip()
+                if app_param:
+                    self._json(read_subscriptions(app_param))
+                else:
+                    self._json(_read_all_subscriptions())
             except Exception as exc:
                 self._json({"error": f"{exc.__class__.__name__}: {exc}"}, 500)
             return

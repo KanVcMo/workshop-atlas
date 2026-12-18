@@ -13,6 +13,7 @@ from .discovery import Environment, ModCandidate
 from .formats.gmod import parse_gmod_folder, parse_gmod_gma
 from .formats.starbound import parse_starbound_folder, parse_starbound_pak
 from .formats.tmod import parse_tmod, parse_tmod_folder
+from .formats.unturned import parse_unturned_folder
 from .models import ModRecord
 
 
@@ -21,6 +22,7 @@ BUILTIN_REFS: Dict[str, set] = {
     "starbound": {"base"},
     "gmod": set(),
     "tmod": set(),
+    "unturned": set(),
 }
 
 
@@ -63,6 +65,9 @@ def _parse_candidate(candidate: ModCandidate, include_hash: bool) -> ModRecord:
         if path.is_file():
             return parse_tmod(path, include_hash=include_hash, **common)
         return parse_tmod_folder(path, **common)
+    if candidate.game == "unturned":
+        # Unturned 模组恒为目录树，没有单文件包格式。
+        return parse_unturned_folder(path, **common)
     raise ValueError(f"unsupported game: {candidate.game}")
 
 

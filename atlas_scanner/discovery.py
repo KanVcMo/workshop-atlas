@@ -30,6 +30,16 @@ GAME_SPECS: Dict[str, Dict[str, Any]] = {
         "packageSuffixes": [".tmod"],
         "metadataMarkers": ["build.txt"],
     },
+    "unturned": {
+        "label": "Unturned",
+        "appid": "304930",
+        "installNames": ["Unturned", "unturned"],
+        # Unturned 模组不是单个打包文件，而是目录树，所以没有包后缀。
+        "packageSuffixes": [],
+        # 实测 12 个模组里只有 California2 带 Config.json，其余地图靠
+        # Bundles / English.dat / Level.hierarchy 识别，四者都要算标记。
+        "metadataMarkers": ["Config.json", "Bundles", "English.dat", "Level.hierarchy"],
+    },
 }
 
 
@@ -247,8 +257,65 @@ def _child_entries(path: Path) -> List[Path]:
         return []
 
 
-def _has_marker(path: Path, markers: Sequence[str]) -> bool:
-    return any((path / marker).is_file() for marker in markers)
+def _has_marker(path: Path, markers: Sequence[str], allow_dirs: bool = False) -> bool:
+    """目录/文件标记探测。
+
+    `allow_dirs=True` 时把目录也算作标记——Unturned 的 `Bundles/` 是目录，
+    这正是旧实现（只判 `.is_file()`）漏掉它的原因。默认保持 False，
+    以免改变 starbound/gmod/tmod 现有的「标记必须是文件」语义。
+    """
+    for marker in markers:
+        target = path / marker
+        if target.is_file():
+            return True
+        if allow_dirs and target.is_dir():
+            return True
+    return False
+
+
+UNTURNED_ASSET_CATEGORY_DIRS = (
+    "Items",
+    "Objects",
+    "Vehicles",
+    "NPCs",
+    "Effects",
+    "Resources",
+    "Rewards",
+    "Spawns",
+    "Animals",
+)
+
+
+def _looks_like_unturned_folder(path: Path) -> bool:
+    """判断一个目录是不是 Unturned 模组根目录。
+
+    实测 12 个暂存模组有三种形态，必须都能命中：
+      - `<fid>/<ModName>/`    10 个：含 Bundles/ 或 Level.hierarchy 等地图标记
+      - `<fid>/` 直接是资产包  1 个（3711646503）：无 Bundles/，靠
+        `*.masterbundle` + 多个资产类别目录（Items/Objects/NPCs…）识别
+      - `<fid>/` 直接是汉化包  1 个（865511600）：含 Bundles/ + Localization/
+    只判 Config.json 会漏掉 11 个，所以判据必须是多条件的。
+    """
+    if (path / "Config.json").is_file():
+        return True
+    if (path / "Bundles").is_dir():
+        return True
+    if (path / "English.dat").is_file():
+        return True
+    if (path / "Level.hierarchy").is_file():
+        return True
+    if (path / "Localization").is_dir() or (path / "Translations").is_dir():
+        return True
+    try:
+        if any(item.suffix == ".masterbundle" for item in path.iterdir() if item.is_file()):
+            return True
+    except OSError:
+        pass
+    # 资产包根目录：至少两个资产类别目录，避免把单独一个 Spawns/ 误判成模组。
+    category_hits = sum(
+        1 for name in UNTURNED_ASSET_CATEGORY_DIRS if (path / name).is_dir()
+    )
+    return category_hits >= 2
 
 
 def _looks_like_gmod_folder(path: Path) -> bool:
@@ -270,22 +337,29 @@ def _collect_container_candidates(
     markers = spec["metadataMarkers"]
     candidates: List[ModCandidate] = []
 
+    # Unturned 的容器自己就可能就是模组根目录（实测 3711646503 资产包与
+    # 865511600 汉化包都没有「以模组名命名的子目录」），所以要先探容器自身。
+    if game == "unturned" and _looks_like_unturned_folder(container):
+        return [ModCandidate(game, source, source_id, container, enabled)]
+
     direct_children = _child_entries(container)
     for child in direct_children:
         if _is_hidden(child):
             continue
         if child.is_file():
             lower = child.name.lower()
-            if lower.endswith(suffixes):
+            if suffixes and lower.endswith(suffixes):
                 # Workshop .bin files are commonly LZMA-wrapped GMA archives.
                 candidates.append(ModCandidate(game, source, source_id, child, enabled))
             continue
         if not child.is_dir():
             continue
-        if _has_marker(child, markers) or (game == "gmod" and _looks_like_gmod_folder(child)):
+        if _has_marker(child, markers, allow_dirs=(game == "unturned")) or (
+            game == "gmod" and _looks_like_gmod_folder(child)
+        ) or (game == "unturned" and _looks_like_unturned_folder(child)):
             candidates.append(ModCandidate(game, source, source_id, child, enabled))
             continue
-        if source == "steam_workshop":
+        if source in ("steam_workshop", "workshop_staging") and suffixes:
             nested: List[ModCandidate] = []
             for nested_file in sorted(child.rglob("*"), key=lambda item: str(item).casefold()):
                 if nested_file.is_file() and nested_file.name.lower().endswith(suffixes):
@@ -302,7 +376,11 @@ def _collect_custom_path(game: str, path: Path) -> List[ModCandidate]:
         return [ModCandidate(game, "custom", None, path, True)]
     if not path.is_dir():
         return []
-    if _has_marker(path, spec["metadataMarkers"]) or (game == "gmod" and _looks_like_gmod_folder(path)):
+    if (
+        _has_marker(path, spec["metadataMarkers"], allow_dirs=(game == "unturned"))
+        or (game == "gmod" and _looks_like_gmod_folder(path))
+        or (game == "unturned" and _looks_like_unturned_folder(path))
+    ):
         return [ModCandidate(game, "custom", None, path, True)]
     return _collect_container_candidates(game=game, container=path, source="custom", source_id=None)
 
@@ -348,6 +426,12 @@ def discover_environment(
         spec = GAME_SPECS[game]
         game_env = GameEnvironment(id=game, label=spec["label"])
         install_dirs: List[Path] = []
+        # 已落地（content）与仅下载暂存（downloads）要分开记来源。
+        # Unturned 实测 content/304930 为空、真实数据全在 downloads/304930，
+        # 所以暂存区必须扫；来源标签也不复用 steam_workshop，否则用户无法区分
+        # 「已落地」和「只下载了没装完」。
+        landed_fileids: set = set()
+        staging_fileids: Dict[str, Path] = {}
         for library in libraries:
             install_dir = _find_install_dir(library, spec)
             if install_dir:
@@ -367,8 +451,37 @@ def discover_environment(
                     )
                     if candidates:
                         game_env.candidates.extend(candidates)
+                        landed_fileids.add(item_dir.name)
                     else:
                         game_env.skipped.append(f"{item_dir}：未发现可解析的模组包")
+
+            # Steam 下载暂存区：<library>/steamapps/workshop/downloads/<appid>/<fileid>/
+            # 下载未完成时 Steam 只放在这里，不推进到 content/。
+            staging_root = library / "steamapps/workshop/downloads" / str(spec["appid"])
+            if staging_root.is_dir():
+                if staging_root not in game_env.workshop_dirs:
+                    game_env.workshop_dirs.append(staging_root)
+                for item_dir in _child_entries(staging_root):
+                    if not item_dir.is_dir() or _is_hidden(item_dir) or not item_dir.name.isdigit():
+                        continue
+                    staging_fileids.setdefault(item_dir.name, item_dir)
+
+        # 按 fileid 去重：同一 fileid 在 content 与 downloads 都有时，只保留 content 那条
+        # （已落地优先），避免同一模组出现两个来源。
+        for fileid, item_dir in staging_fileids.items():
+            if fileid in landed_fileids:
+                continue
+            candidates = _collect_container_candidates(
+                game=game,
+                container=item_dir,
+                source="workshop_staging",
+                source_id=fileid,
+                enabled=True,
+            )
+            if candidates:
+                game_env.candidates.extend(candidates)
+            else:
+                game_env.skipped.append(f"{item_dir}：暂存区未发现可解析的模组包")
 
         if install_dirs:
             game_env.installed = True

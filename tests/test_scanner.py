@@ -292,6 +292,157 @@ class FormatTests(unittest.TestCase):
         self.assertIn("type:tool", record.capabilities)
 
 
+class UnturnedTests(unittest.TestCase):
+    """Unturned 专属用例：注释容错、空目录树、三种容器形态、暂存区来源。"""
+
+    def test_config_json_comment_and_trailing_comma_tolerance(self):
+        from atlas_scanner.formats.unturned import strip_json_comments
+
+        raw = (
+            "{\n"
+            '  "Feedback": "https://steamcommunity.com/workshop/x",\n'
+            '  //"RequiredWorkshopFileIds": [3711646503],\n'
+            '  "Trains": [\n'
+            "    // 注释\n"
+            '    { "VehicleID": 4124, "RoadIndex": 215 },\n'
+            "  ],\n"
+            "}\n"
+        )
+        parsed = json.loads(strip_json_comments(raw))
+        # 含 // 的 URL 不能被当成注释误伤
+        self.assertEqual(parsed["Feedback"], "https://steamcommunity.com/workshop/x")
+        # 被 // 注释掉的依赖字段不应出现
+        self.assertNotIn("RequiredWorkshopFileIds", parsed)
+        # 尾逗号被清掉
+        self.assertEqual(parsed["Trains"][0]["VehicleID"], 4124)
+
+    def test_required_workshop_file_ids_active_and_commented(self):
+        from atlas_scanner.formats.unturned import parse_unturned_folder
+
+        with tempfile.TemporaryDirectory() as temp:
+            active = Path(temp) / "active" / "California2"
+            active.mkdir(parents=True)
+            (active / "Config.json").write_text(
+                '{"RequiredWorkshopFileIds": [3711646503]}', encoding="utf-8"
+            )
+            (active / "Map.png").write_bytes(b"x")
+            record_active = parse_unturned_folder(
+                active, record_id="unturned:a", source="workshop_staging", source_id="1"
+            )
+
+            commented = Path(temp) / "commented" / "California2"
+            commented.mkdir(parents=True)
+            (commented / "Config.json").write_text(
+                '{\n//"RequiredWorkshopFileIds": [3711646503],\n"Version":"2.1.2.4"\n}',
+                encoding="utf-8",
+            )
+            record_commented = parse_unturned_folder(
+                commented, record_id="unturned:b", source="workshop_staging", source_id="2"
+            )
+
+        self.assertEqual(record_active.dependencies["required"][0]["name"], "3711646503")
+        self.assertEqual(record_active.dependencies["required"][0]["raw"], "3711646503")
+        # 被注释 = 无效依赖，但要在 extra 里留痕便于排查
+        self.assertEqual(record_commented.dependencies["required"], [])
+        self.assertEqual(record_commented.extra["commentedRequiredWorkshopFileIds"], 1)
+        self.assertEqual(record_commented.version, "2.1.2.4")
+
+    def test_invalid_config_is_warned_not_silently_swallowed(self):
+        from atlas_scanner.formats.unturned import parse_unturned_folder
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "broken" / "Map"
+            folder.mkdir(parents=True)
+            (folder / "Config.json").write_text('{"a": [1,2,}', encoding="utf-8")
+            record = parse_unturned_folder(
+                folder, record_id="unturned:c", source="workshop_staging", source_id="3"
+            )
+        self.assertTrue(record.warnings)
+        self.assertIn("Config.json", record.warnings[0])
+        self.assertEqual(record.metadata_format, "folder:unturned-invalid-config")
+
+    def test_empty_directory_tree_is_not_an_error(self):
+        """汉化包实测是 5290 个空目录、0 个文件，必须能正常解析。"""
+        from atlas_scanner.formats.unturned import parse_unturned_folder
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "865511600"
+            for name in ("Bundles", "Extras", "Localization", "Maps", "Translations"):
+                (folder / name).mkdir(parents=True)
+            (folder / "Bundles" / "Items").mkdir()
+            record = parse_unturned_folder(
+                folder, record_id="unturned:d", source="workshop_staging", source_id="865511600"
+            )
+        self.assertEqual(record.package_size, 0)
+        self.assertEqual(record.extra["fileCount"], 0)
+        self.assertTrue(record.extra["emptyDirectoryTree"])
+        self.assertIn("Localization", record.tags)
+        # 空树只是提示，不应中断解析
+        self.assertTrue(record.warnings)
+
+    def test_tags_from_directory_structure(self):
+        from atlas_scanner.formats.unturned import parse_unturned_folder
+
+        with tempfile.TemporaryDirectory() as temp:
+            map_dir = Path(temp) / "Greece"
+            map_dir.mkdir(parents=True)
+            (map_dir / "Map.png").write_bytes(b"x")
+            (map_dir / "Level.hierarchy").write_bytes(b"x")
+            (map_dir / "Spawns").mkdir()
+            (map_dir / "Bundles").mkdir()
+            record_map = parse_unturned_folder(
+                map_dir, record_id="unturned:e", source="workshop_staging", source_id="4"
+            )
+
+            asset_dir = Path(temp) / "China Assets"
+            asset_dir.mkdir(parents=True)
+            (asset_dir / "Bundles" / "Items").mkdir(parents=True)
+            record_asset = parse_unturned_folder(
+                asset_dir, record_id="unturned:f", source="workshop_staging", source_id="5"
+            )
+
+        self.assertIn("Map", record_map.tags)
+        self.assertIn("Asset", record_map.tags)
+        # Spawns 仅在「不含 Config.json」时另计
+        self.assertIn("Spawns", record_map.tags)
+        self.assertEqual(record_asset.tags, ["Asset"])
+
+    def test_staging_layouts_are_discovered(self):
+        """三种容器形态都要能发现：<fid>/<Mod>/、<fid>/ 资产包、<fid>/ 汉化包。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            downloads = root / "steamapps" / "workshop" / "downloads" / "304930"
+
+            named = downloads / "1702240229" / "Greece"
+            named.mkdir(parents=True)
+            (named / "Map.png").write_bytes(b"x")
+            (named / "Level.hierarchy").write_bytes(b"x")
+
+            asset_root = downloads / "3711646503"
+            for name in ("Items", "Objects", "NPCs"):
+                (asset_root / name).mkdir(parents=True)
+            (asset_root / "california2.masterbundle").write_bytes(b"x")
+
+            loc_root = downloads / "865511600"
+            (loc_root / "Localization").mkdir(parents=True)
+            (loc_root / "Bundles").mkdir()
+
+            env = discover_environment(steam_roots=[root], only_games=["unturned"])
+            game_env = env.games["unturned"]
+
+        self.assertEqual(len(game_env.candidates), 3)
+        for candidate in game_env.candidates:
+            self.assertEqual(candidate.source, "workshop_staging")
+            self.assertEqual(candidate.game, "unturned")
+
+    def test_unturned_spec_is_registered(self):
+        from atlas_scanner.discovery import GAME_SPECS
+
+        self.assertIn("unturned", GAME_SPECS)
+        self.assertEqual(GAME_SPECS["unturned"]["appid"], "304930")
+        self.assertEqual(GAME_SPECS["unturned"]["label"], "Unturned")
+
+
 class EngineTests(unittest.TestCase):
     def test_discovery_scan_resolution_and_reverse_counts(self):
         with tempfile.TemporaryDirectory() as temp:
