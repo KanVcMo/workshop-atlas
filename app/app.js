@@ -188,6 +188,58 @@
       });
   }
 
+  // ---------------------------------------------------------------- 扫描进度
+
+  // 重新扫描期间只在按钮上写一行字（「扫描中 37/112」），不加进度条、不加模态框：
+  // 台式机上 2000+ 模组要扫 20 秒以上，没有这行字用户会以为卡死；但为了这点信息
+  // 弹个浮层反而挡住内容，代价过大。
+  // 轮询间隔取 500ms：进度只在按钮文字上体现，100ms 完全是浪费请求。
+  var SCAN_PROGRESS_INTERVAL = 500;
+  // 当前这次扫描的轮询清理函数。放在模块作用域而不是按钮回调里，
+  // 是为了连点两次「重新扫描」时能先停掉上一轮，不会叠出两个定时器。
+  var stopScanProgress = null;
+
+  function fetchScanProgress() {
+    return fetch("/api/scan-progress", { headers: { Accept: "application/json" } })
+      .then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      });
+  }
+
+  // 返回一个 stop()，调用方负责在所有结束路径上调用它。
+  // 这样「扫描成功 / 扫描失败 / 请求本身报错」都会清掉定时器，
+  // 否则定时器会一直打接口，用户关了页面才停。
+  function startScanProgressPolling(onUpdate) {
+    var timer = null;
+    var stopped = false;
+    function tick() {
+      if (stopped) return;
+      fetchScanProgress()
+        .then(function (p) {
+          if (stopped || !p || p.error) return;
+          onUpdate(p);
+        })
+        .catch(function () {
+          // 进度是提示信息，取不到就不更新，绝不因为进度请求失败而中断扫描。
+        });
+    }
+    tick();
+    timer = setInterval(tick, SCAN_PROGRESS_INTERVAL);
+    return function stop() {
+      stopped = true;
+      if (timer) clearInterval(timer);
+      timer = null;
+    };
+  }
+
+  function scanProgressLabel(p) {
+    var total = p && p.total ? Number(p.total) : 0;
+    var done = p && p.done ? Number(p.done) : 0;
+    if (total > 0) return "扫描中 " + Math.min(done, total) + "/" + total;
+    return "扫描中…";
+  }
+
   // ---------------------------------------------------------------- 侧栏
 
   function isDependencyTarget(mod) {
@@ -1731,7 +1783,26 @@
 
     el.rescan.addEventListener("click", function () {
       el.rescan.disabled = true;
+      // 按住宽度：文字从「重新扫描」变成「扫描中 37/112」会变宽，
+      // 不锁宽度就会把顶栏其他控件推一下（布局抖动）。
+      // 用最宽的样本文案量一次真实宽度（4 位数够覆盖 5000 模组），
+      // 量完立刻还原文案，中间不会有一帧被画出来。
+      // 内联样式而不是改 styles.css：这是运行时的一次性布局锁定，
+      // 不该写死进样式表，扫描结束就清掉。
+      if (!el.rescan.style.minWidth) {
+        var originalLabel = el.rescan.textContent;
+        el.rescan.textContent = "扫描中 9999/9999";
+        el.rescan.style.minWidth = Math.ceil(el.rescan.getBoundingClientRect().width) + "px";
+        el.rescan.textContent = originalLabel;
+      }
       el.rescan.textContent = "扫描中…";
+      // 先清掉可能残留的旧定时器（连点两下不会叠出两个轮询）
+      if (stopScanProgress) stopScanProgress();
+      stopScanProgress = startScanProgressPolling(function (p) {
+        // 只改按钮文字，不动整个页面：扫描期间界面必须保持可读，
+        // 否则「重新扫描」等于把用户从正在看的详情里赶走。
+        if (el.rescan.disabled) el.rescan.textContent = scanProgressLabel(p);
+      });
       loadAtlas(true)
         .then(function () {
           renderAll();
@@ -1740,8 +1811,14 @@
           alert("重新扫描失败：" + err.message);
         })
         .then(function () {
+          // 成功与失败都要停轮询，否则扫描结束后仍在每秒打两次接口。
+          if (stopScanProgress) {
+            stopScanProgress();
+            stopScanProgress = null;
+          }
           el.rescan.disabled = false;
           el.rescan.textContent = "重新扫描";
+          el.rescan.style.minWidth = "";
         });
     });
   }

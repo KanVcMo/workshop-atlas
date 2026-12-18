@@ -4,11 +4,15 @@ import json
 import lzma
 import struct
 import tempfile
+import threading
+import time
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
-from atlas_scanner.discovery import discover_environment
+from atlas_scanner import engine
+from atlas_scanner.discovery import Environment, GameEnvironment, discover_environment
 from atlas_scanner.engine import compute_insights, scan_environment
 from atlas_scanner.formats.gmod import parse_gmod_folder, parse_gmod_gma
 from atlas_scanner.formats.starbound import parse_starbound_folder, parse_starbound_pak
@@ -499,6 +503,248 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(report["relations"][0]["status"], "builtin")
         self.assertTrue(report["relations"][0]["external"])
         self.assertEqual(report["insights"]["starbound"]["missingDependencies"], [])
+
+
+class ScanParallelTests(unittest.TestCase):
+    """并行扫描的三条硬约束：顺序稳定、单包失败隔离、线程数有上限。
+
+    这些用例都靠 mock 改写 `engine._scan_worker_count` 的返回值来钉住线程数，
+    不依赖本机核数——否则在 2 核机器上「并行」其实退化成串行，测试等于没测。
+    """
+
+    NAMES = ["Delta", "Alpha", "Mike", "Bravo", "Charlie", "Echo"]
+
+    def _build_env(self, root: Path) -> Environment:
+        mods = root / "tmods"
+        mods.mkdir()
+        for name in self.NAMES:
+            (mods / f"{name}.tmod").write_bytes(
+                build_tmod(name, "1.0.0", {"displayName": f"{name} Fixture"})
+            )
+        # 一个确定损坏的候选排在中间，用来验证失败隔离与错误顺序。
+        (mods / "Kilo.tmod").write_bytes(b"not a tmod")
+        env = discover_environment(
+            steam_roots=[root / "empty-steam"], custom_dirs=[("tmod", mods)], only_games=["tmod"]
+        )
+        self.assertEqual(len(env.games["tmod"].candidates), len(self.NAMES) + 1)
+        return env
+
+    def test_parallel_output_order_matches_serial_and_candidate_order(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = self._build_env(Path(temp))
+            with mock.patch.object(engine, "_scan_worker_count", lambda total: 1):
+                serial = scan_environment(env, include_hash=False)
+            with mock.patch.object(engine, "_scan_worker_count", lambda total: min(4, total)):
+                parallel_a = scan_environment(env, include_hash=False)
+                parallel_b = scan_environment(env, include_hash=False)
+
+        serial_ids = [mod["id"] for mod in serial["mods"]]
+        self.assertEqual([mod["id"] for mod in parallel_a["mods"]], serial_ids)
+        self.assertEqual([mod["id"] for mod in parallel_b["mods"]], serial_ids)
+        # 顺序必须是「候选顺序」，而不是字典序或完成顺序：
+        # 逐个比对 mods[i] 与候选表里第 i 个「成功候选」的对应关系。
+        ok_candidates = [
+            candidate for candidate in env.games["tmod"].candidates
+            if candidate.path.name != "Kilo.tmod"
+        ]
+        for index, candidate in enumerate(ok_candidates):
+            self.assertEqual(
+                parallel_a["mods"][index]["name"],
+                candidate.path.stem,
+                f"第 {index} 个结果应来自候选 {candidate.path.name}",
+            )
+        # 除 generatedAt 外，两次并行扫描的载荷应完全一致。
+        self.assertEqual(
+            json.dumps(parallel_a["mods"], sort_keys=True),
+            json.dumps(parallel_b["mods"], sort_keys=True),
+        )
+        self.assertEqual(parallel_a["relations"], parallel_b["relations"])
+        self.assertEqual(parallel_a["summary"], parallel_b["summary"])
+
+    def test_order_is_stable_when_completion_order_is_inverted(self):
+        """强行让靠前的候选更晚完成，验证结果仍按候选顺序排列。
+
+        as_completed 天然乱序；如果实现是「谁先完成就先 append」，
+        这个用例会拿到被反转的 id 序列。
+        """
+        delays = {}
+        real = engine._parse_candidate_safely
+
+        def slow_by_name(candidate, include_hash):
+            delay = delays.get(candidate.path.stem, 0)
+            if delay:
+                time.sleep(delay)
+            return real(candidate, include_hash)
+
+        with tempfile.TemporaryDirectory() as temp:
+            env = self._build_env(Path(temp))
+            names = [candidate.path.stem for candidate in env.games["tmod"].candidates]
+            # 越靠前的候选越慢：完成顺序会被反转。
+            delays.update({name: 0.04 * (len(names) - index) for index, name in enumerate(names)})
+            with mock.patch.object(engine, "_scan_worker_count", lambda total: min(6, total)):
+                with mock.patch.object(engine, "_parse_candidate_safely", slow_by_name):
+                    report = scan_environment(env, include_hash=False)
+
+        ids = [mod["id"] for mod in report["mods"]]
+        parsed_names = [mod["name"] for mod in report["mods"]]
+        expected = [candidate.path.stem for candidate in env.games["tmod"].candidates
+                    if candidate.path.name != "Kilo.tmod"]
+        self.assertEqual(parsed_names, expected)
+        self.assertEqual(len(ids), len(expected))
+
+    def test_single_corrupt_candidate_does_not_abort_and_errors_keep_order(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = self._build_env(Path(temp))
+            with mock.patch.object(engine, "_scan_worker_count", lambda total: min(4, total)):
+                report = scan_environment(env, include_hash=False)
+
+        self.assertEqual(report["summary"]["parsedMods"], len(self.NAMES))
+        self.assertEqual(report["summary"]["failedCandidates"], 1)
+        self.assertEqual(len(report["errors"]), 1)
+        error = report["errors"][0]
+        self.assertEqual(Path(error["path"]).name, "Kilo.tmod")
+        self.assertEqual(error["game"], "tmod")
+        self.assertTrue(error["errorType"])
+        # 失败的候选不该混进 mods。
+        self.assertFalse(any(mod["name"] == "Kilo" for mod in report["mods"]))
+        self.assertEqual(report["summary"]["byGame"]["tmod"]["failed"], 1)
+
+    def test_multiple_corrupt_candidates_keep_error_order(self):
+        """errors 数组也要按候选顺序，否则两次扫描的报告 diff 全是噪音。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            mods = root / "tmods"
+            mods.mkdir()
+            for name in ("Alpha", "Zulu"):
+                (mods / f"{name}.tmod").write_bytes(
+                    build_tmod(name, "1.0.0", {"displayName": name})
+                )
+            (mods / "Delta.tmod").write_bytes(b"not a tmod")
+            (mods / "Mike.tmod").write_bytes(b"also broken")
+            env = discover_environment(
+                steam_roots=[root / "empty-steam"], custom_dirs=[("tmod", mods)], only_games=["tmod"]
+            )
+            candidate_names = [candidate.path.name for candidate in env.games["tmod"].candidates]
+            with mock.patch.object(engine, "_scan_worker_count", lambda total: min(4, total)):
+                parallel = scan_environment(env, include_hash=False)
+            with mock.patch.object(engine, "_scan_worker_count", lambda total: 1):
+                serial = scan_environment(env, include_hash=False)
+
+        broken_in_order = [name for name in candidate_names if name in ("Delta.tmod", "Mike.tmod")]
+        self.assertEqual([Path(err["path"]).name for err in parallel["errors"]], broken_in_order)
+        self.assertEqual([Path(err["path"]).name for err in serial["errors"]], broken_in_order)
+        self.assertEqual(parallel["summary"]["parsedMods"], 2)
+        self.assertEqual(parallel["summary"]["failedCandidates"], 2)
+
+    def test_empty_candidate_list_returns_without_error(self):
+        empty = Environment(
+            platform="test",
+            steam_bases=[],
+            libraries=[],
+            games={
+                "tmod": GameEnvironment(id="tmod", label="tModLoader"),
+                "unturned": GameEnvironment(id="unturned", label="Unturned"),
+            },
+        )
+        with mock.patch.object(
+            engine, "_scan_worker_count", side_effect=AssertionError("不该为 0 个候选创建执行器")
+        ):
+            report = scan_environment(empty, include_hash=False)
+
+        self.assertEqual(report["mods"], [])
+        self.assertEqual(report["relations"], [])
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["summary"]["parsedMods"], 0)
+        self.assertEqual(report["summary"]["failedCandidates"], 0)
+
+    def test_progress_callback_runs_on_main_thread_with_bounded_counts(self):
+        main_ident = threading.get_ident()
+        seen = []
+
+        def progress(message: str) -> None:
+            seen.append((message, threading.get_ident()))
+
+        with tempfile.TemporaryDirectory() as temp:
+            env = self._build_env(Path(temp))
+            total = len(env.games["tmod"].candidates)
+            with mock.patch.object(engine, "_scan_worker_count", lambda count: min(4, count)):
+                scan_environment(env, include_hash=False, progress=progress)
+
+        self.assertEqual(len(seen), total)
+        # 全部回调必须发生在主线程：并行时若直接在线程池里回调，
+        # server.py 的进度写操作会变成多线程并发写。
+        self.assertTrue(all(ident == main_ident for _, ident in seen))
+        counts = []
+        for message, _ in seen:
+            self.assertRegex(message, r"^\[\d+/\d+\]")
+            done, total_in_message = message[1:].split("]")[0].split("/")
+            self.assertEqual(int(total_in_message), total)
+            counts.append(int(done))
+        # 完成计数必须是 1..total 各一次，既不重复也不跳号。
+        self.assertEqual(sorted(counts), list(range(1, total + 1)))
+
+    def test_progress_callback_exception_does_not_break_scan(self):
+        def broken(message: str) -> None:
+            raise RuntimeError("progress boom")
+
+        with tempfile.TemporaryDirectory() as temp:
+            env = self._build_env(Path(temp))
+            with mock.patch.object(engine, "_scan_worker_count", lambda total: min(4, total)):
+                report = scan_environment(env, include_hash=False, progress=broken)
+
+        self.assertEqual(report["summary"]["parsedMods"], len(self.NAMES))
+
+    def test_worker_count_is_bounded(self):
+        # 台式机规模：5000 个候选也不能开 5000 个线程。
+        self.assertLessEqual(engine._scan_worker_count(5000), engine.MAX_SCAN_WORKERS)
+        self.assertGreaterEqual(engine._scan_worker_count(5000), 1)
+        self.assertEqual(engine._scan_worker_count(0), 0)
+        self.assertEqual(engine._scan_worker_count(1), 1)
+
+
+class ScanProgressServerTests(unittest.TestCase):
+    """server.py 的进度状态：能被读、能归零、异常路径不残留 running=True。
+
+    这里不启动 HTTP 服务（测试里起真实端口会和别的 worker 抢端口），
+    只测状态机本身——路由那一层只有三行，靠实测 curl 验证。
+    """
+
+    def setUp(self):
+        import server
+
+        self.server = server
+        self.server._begin_scan_progress()
+        self.server._finish_scan_progress()
+
+    def test_snapshot_shape_and_reset(self):
+        snap = self.server.scan_progress_snapshot()
+        for key in ("running", "total", "done", "startedAt", "finishedAt", "error"):
+            self.assertIn(key, snap)
+        self.assertFalse(snap["running"])
+        # 快照必须是拷贝：调用方改返回值不该污染全局状态。
+        snap["done"] = 999
+        self.assertNotEqual(self.server.scan_progress_snapshot()["done"], 999)
+
+    def test_callback_parses_counts_and_ignores_unparsable_messages(self):
+        self.server._scan_progress_callback("[37/112] tmod: /x/y.tmod")
+        snap = self.server.scan_progress_snapshot()
+        self.assertEqual(snap["done"], 37)
+        self.assertEqual(snap["total"], 112)
+
+        # 解析不出数字时不编造分母，只留原文便于排查。
+        self.server._scan_progress_callback("奇怪的进度字符串")
+        snap = self.server.scan_progress_snapshot()
+        self.assertEqual(snap["total"], 112)
+        self.assertEqual(snap["lastMessage"], "奇怪的进度字符串")
+
+    def test_failure_path_clears_running(self):
+        self.server._begin_scan_progress()
+        self.assertTrue(self.server.scan_progress_snapshot()["running"])
+        self.server._finish_scan_progress(error="RuntimeError: boom")
+        snap = self.server.scan_progress_snapshot()
+        self.assertFalse(snap["running"])
+        self.assertEqual(snap["error"], "RuntimeError: boom")
+        self.assertIsNotNone(snap["finishedAt"])
 
 
 if __name__ == "__main__":

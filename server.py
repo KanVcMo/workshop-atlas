@@ -216,15 +216,102 @@ _REL_KIND_BY_TYPE = {
 }
 
 
+# ---------------------------------------------------------------- 扫描进度
+
+# 扫描进度活在进程内存里，不落盘：它是「当下这次扫描走到哪」的瞬时状态，
+# 写文件只会留下运行时垃圾，还会让下一次启动读到过期的 37/112。
+# 结构刻意保持扁平，前端只需判断 running / total / done 三个字段。
+_SCAN_PROGRESS_LOCK = threading.Lock()
+_SCAN_PROGRESS: Dict[str, Any] = {
+    "running": False,
+    "total": 0,
+    "done": 0,
+    "startedAt": None,
+    "finishedAt": None,
+    "lastMessage": "",
+    "error": None,
+}
+
+
+def scan_progress_snapshot() -> Dict[str, Any]:
+    """读一份进度快照。加锁是因为写侧在扫描线程里，读侧在 HTTP 线程里。"""
+    with _SCAN_PROGRESS_LOCK:
+        return dict(_SCAN_PROGRESS)
+
+
+def _begin_scan_progress() -> None:
+    with _SCAN_PROGRESS_LOCK:
+        _SCAN_PROGRESS.update(
+            {
+                "running": True,
+                "total": 0,
+                "done": 0,
+                "startedAt": time.time(),
+                "finishedAt": None,
+                "lastMessage": "",
+                "error": None,
+            }
+        )
+
+
+def _finish_scan_progress(error: Optional[str] = None) -> None:
+    with _SCAN_PROGRESS_LOCK:
+        _SCAN_PROGRESS.update(
+            {
+                "running": False,
+                "finishedAt": time.time(),
+                "error": error,
+            }
+        )
+
+
+def _scan_progress_callback(message: str) -> None:
+    """把扫描器的 "[done/total] 已解析" 拆成结构化进度。
+
+    扫描器给的是给终端看的字符串；前端要的是数字，所以在这里解析一次，
+    而不是让前端去正则。解析不出来就只更新 lastMessage，不编造数字。
+    """
+    total = 0
+    done = 0
+    match = re.match(r"^\[(\d+)/(\d+)\]", message)
+    if match:
+        done, total = int(match.group(1)), int(match.group(2))
+    with _SCAN_PROGRESS_LOCK:
+        _SCAN_PROGRESS["done"] = done
+        if total:
+            _SCAN_PROGRESS["total"] = total
+        _SCAN_PROGRESS["lastMessage"] = message
+
+
+def _set_scan_total(total: int) -> None:
+    with _SCAN_PROGRESS_LOCK:
+        _SCAN_PROGRESS["total"] = total
+
+
 def run_scan(games: Optional[List[str]] = None, with_hash: bool = False) -> Dict[str, Any]:
-    """调用本地扫描器，返回原始报告。"""
+    """调用本地扫描器，返回原始报告，同时把进度写进 _SCAN_PROGRESS。
+
+    进度状态是「读到就走」的旁路信息：它不能影响扫描结果，
+    所以每条结束路径（成功、异常、KeyboardInterrupt）都要把 running 置回 False，
+    否则前端会一直以为还在扫。
+    """
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from atlas_scanner.discovery import discover_environment
     from atlas_scanner.engine import scan_environment
 
-    env = discover_environment(only_games=games)
-    return scan_environment(env, include_hash=with_hash, progress=None)
+    _begin_scan_progress()
+    try:
+        env = discover_environment(only_games=games)
+        # 发现阶段结束后就能确定总候选数：让前端第一秒就显示 0/112，
+        # 否则要等第一个候选解析完才知道分母，慢速大扫描那段时间又变成「无信息」。
+        _set_scan_total(sum(len(game.candidates) for game in env.games.values()))
+        report = scan_environment(env, include_hash=with_hash, progress=_scan_progress_callback)
+    except BaseException as exc:
+        _finish_scan_progress(error=f"{exc.__class__.__name__}: {exc}")
+        raise
+    _finish_scan_progress()
+    return report
 
 
 def build_atlas(report: Dict[str, Any], enrich_workshop: bool = False, limit: int = 0) -> Dict[str, Any]:
@@ -1126,6 +1213,13 @@ class Handler(SimpleHTTPRequestHandler):
                     self._json(read_subscriptions(app_param))
                 else:
                     self._json(_read_all_subscriptions())
+            except Exception as exc:
+                self._json({"error": f"{exc.__class__.__name__}: {exc}"}, 500)
+            return
+
+        if path == "/api/scan-progress":
+            try:
+                self._json(scan_progress_snapshot())
             except Exception as exc:
                 self._json({"error": f"{exc.__class__.__name__}: {exc}"}, 500)
             return
