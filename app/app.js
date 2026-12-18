@@ -1,0 +1,1483 @@
+/* 工坊星图 · 前端逻辑
+ *
+ * 三个不能妥协的规则：
+ *   1. 「必需依赖」与「建议加载顺序」永远分开，绝不合并计数。
+ *      真实数据里硬依赖只有 3 条，软加载顺序有 358 条，混在一起会让人装错东西。
+ *   2. 「被依赖」给四个口径（必需 / 可选 / 建议参照 / 传递），不给单一热度分。
+ *   3. 机器字段为空但正文提到依赖的模组，必须提示，不能显示成「无依赖」。
+ */
+
+(function () {
+  "use strict";
+
+  var STATE_KEY = "atlas.theme";
+  var state = {
+    atlas: null,
+    mods: [],
+    byId: {},
+    selectedId: null,
+    search: "",
+    filter: "all",
+    theme: "light",
+    translated: {},
+    translating: false,
+    view: "subscribe",
+    subSearch: "",
+    subGroup: "all",
+    subOpen: {},
+    subTagsOpen: {},
+    subExpand: {},
+    // 「全部」视图的同屏去重台账：按渲染顺序累计已展示的模组。
+    // 每次重绘前必须清空，否则第二次渲染会一张都不显示。
+    subSeen: {},
+  };
+
+  var el = {
+    list: document.getElementById("mod-list"),
+    count: document.getElementById("count-line"),
+    search: document.getElementById("search"),
+    filters: document.getElementById("filters"),
+    main: document.getElementById("main"),
+    themeToggle: document.getElementById("theme-toggle"),
+    themeIcon: document.getElementById("theme-icon"),
+    rescan: document.getElementById("rescan"),
+    subRoot: document.getElementById("sub-root"),
+    subScroll: document.getElementById("sub-scroll"),
+    subSearch: document.getElementById("sub-search"),
+    subCount: document.getElementById("sub-count"),
+    subScope: document.getElementById("sub-scope-text"),
+    subNav: document.getElementById("sub-nav"),
+    subGroups: document.getElementById("sub-groups"),
+    layout: document.getElementById("layout"),
+    viewSub: document.getElementById("view-sub"),
+    viewDetail: document.getElementById("view-detail"),
+  };
+
+  // 19 类工坊标签的中文对照。
+  // 实测中文签平均只有英文的 45% 宽：Musical Instruments and Songs 要 206px，
+  // 译成「乐器乐曲」只要 70px。这是「标签大一点」不靠放大字号的真实解法。
+  var TAG_CN = {
+    "Armor and Clothes": "服装",
+    "User Interface": "界面",
+    "Character Improvements": "角色强化",
+    Weapons: "武器",
+    Miscellaneous: "杂项",
+    Species: "种族",
+    "NPCs and Creatures": "NPC 与生物",
+    Mechanics: "机制",
+    "Furniture and Objects": "家具物件",
+    "Crafting and Building": "制作建造",
+    Dungeons: "地牢",
+    "In-Game Tools": "游戏内工具",
+    "Vehicles and Mounts": "载具坐骑",
+    "Cheats and God Items": "作弊道具",
+    "Food and Farming": "食物农业",
+    "Planets and Environments": "星球环境",
+    Ships: "飞船",
+    Quests: "任务",
+    "Musical Instruments and Songs": "乐器乐曲",
+  };
+
+  // 名称疑似汉化。判据只是名称关键词，不是工坊字段，措辞上必须留余地。
+  var RE_PATCH = /SChinese|Schinese|Chinese|汉化|中文化|zh[_\-]?CN|Translation/i;
+
+
+  // ---------------------------------------------------------------- 工具
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function fmtNum(n) {
+    return Number(n || 0).toLocaleString("zh-CN");
+  }
+
+  function fmtBytes(n) {
+    if (!n) return "—";
+    var units = ["B", "KB", "MB", "GB"];
+    var i = 0;
+    var v = Number(n);
+    while (v >= 1024 && i < units.length - 1) {
+      v /= 1024;
+      i += 1;
+    }
+    return v.toFixed(v >= 10 || i === 0 ? 0 : 1) + " " + units[i];
+  }
+
+  function hasChinese(text) {
+    return /[\u4e00-\u9fff]/.test(text || "");
+  }
+
+  function getTheme() {
+    var stored = null;
+    try {
+      stored = localStorage.getItem(STATE_KEY);
+    } catch (e) {}
+    if (stored === "dark" || stored === "light") return stored;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  }
+
+  var SUN_ICON =
+    '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="3.2"/><path d="M8 1v1.6M8 13.4V15M1 8h1.6M13.4 8H15M3.05 3.05l1.13 1.13M11.82 11.82l1.13 1.13M12.95 3.05l-1.13 1.13M4.18 11.82l-1.13 1.13"/></svg>';
+  var MOON_ICON =
+    '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 9.6A6 6 0 0 1 6.4 2.5a6 6 0 1 0 7.1 7.1z"/></svg>';
+
+  function applyTheme(theme) {
+    state.theme = theme;
+    document.documentElement.setAttribute("data-theme", theme);
+    el.themeIcon.innerHTML = theme === "dark" ? SUN_ICON : MOON_ICON;
+    el.themeToggle.setAttribute(
+      "aria-label",
+      theme === "dark" ? "切换到浅色模式" : "切换到深色模式"
+    );
+    el.themeToggle.title = theme === "dark" ? "切换到浅色模式" : "切换到深色模式";
+    try {
+      localStorage.setItem(STATE_KEY, theme);
+    } catch (e) {}
+  }
+
+  // ---------------------------------------------------------------- 数据
+
+  function loadAtlas(rebuild) {
+    var url = "/api/atlas" + (rebuild ? "?rebuild=1" : "");
+    return fetch(url, { headers: { Accept: "application/json" } })
+      .then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        if (data.error) throw new Error(data.error);
+        state.atlas = data;
+        state.mods = data.mods || [];
+        state.byId = {};
+        state.mods.forEach(function (m) {
+          state.byId[m.id] = m;
+        });
+        if (!state.selectedId && state.mods.length) {
+          var firstWithDeps = state.mods.filter(function (m) {
+            return (m.requires && m.requires.length) || (m.dependents.required || []).length;
+          })[0];
+          state.selectedId = (firstWithDeps || state.mods[0]).id;
+        }
+      });
+  }
+
+  // ---------------------------------------------------------------- 侧栏
+
+  function isDependencyTarget(mod) {
+    var d = mod.dependents || {};
+    return (
+      (d.required && d.required.length) ||
+      (d.optional && d.optional.length) ||
+      (d.loadAfter && d.loadAfter.length) ||
+      (d.loadBefore && d.loadBefore.length)
+    );
+  }
+
+  function matchesFilter(mod, filter) {
+    if (filter === "has-required") return !!(mod.requires && mod.requires.length);
+    if (filter === "is-dependency") return !!isDependencyTarget(mod);
+    if (filter === "untranslated") {
+      return !!mod.description && !hasChinese(mod.description);
+    }
+    return true;
+  }
+
+  function matchesSearch(mod, q) {
+    if (!q) return true;
+    // 之前只查 name/internalName，界面显示中文标题却搜不到中文标题，等于把译名做成装饰。
+    var hay = [mod.name, mod.titleCn, mod.workshopTitle, mod.internalName, mod.author, mod.sourceId, mod.id]
+      .join(" ")
+      .toLowerCase();
+    return hay.indexOf(q) !== -1;
+  }
+
+  function visibleMods() {
+    var q = state.search.trim().toLowerCase();
+    return state.mods.filter(function (m) {
+      return matchesSearch(m, q) && matchesFilter(m, state.filter);
+    });
+  }
+
+  // 名称块：中文标题在上、原文在下。
+  // 中文只作对照，绝不取代原文——实测机翻会把 Solarium Saber 译成「日光浴弯刀」，
+  // 只显示译文会让用户搜不到、也对不上工坊页面。
+  function nameBlock(m) {
+    var orig = m.name || m.internalName || "";
+    var cn = (m.titleCn || "").trim();
+    // 去空白后比较：实测 KawaiiStuff+ / Neki / Optimizebound 这类单词名
+    // 机翻会原样返回，若不去空白就会输出两行一模一样的字。
+    if (!cn || cn === orig.trim()) {
+      return '<span class="mod-name">' + esc(orig) + "</span>";
+    }
+    return (
+      '<span class="mod-name">' +
+      '<span class="name-cn">' + esc(cn) + "</span>" +
+      '<span class="name-orig">' + esc(orig) + "</span>" +
+      "</span>"
+    );
+  }
+
+  function renderList() {
+    var rows = visibleMods();
+    var total = state.mods.length;
+
+    el.count.textContent =
+      rows.length === total
+        ? "共 " + fmtNum(total) + " 个模组"
+        : "显示 " + fmtNum(rows.length) + " / " + fmtNum(total);
+
+    if (!rows.length) {
+      el.list.innerHTML =
+        '<p class="hint" style="padding:16px 12px">没有符合条件的模组。</p>';
+      return;
+    }
+
+    var html = rows
+      .map(function (m) {
+        var reqCount = (m.requires || []).length;
+        var isDep = isDependencyTarget(m);
+        var bits = [];
+        if (reqCount) {
+          bits.push(
+            '<span class="flag"><span class="dot dot-required"></span>依赖 ' +
+              reqCount +
+              "</span>"
+          );
+        }
+        if (isDep) {
+          bits.push(
+            '<span class="flag"><span class="dot dot-optional"></span>被依赖</span>'
+          );
+        }
+        var meta =
+          '<span class="mod-meta">' +
+          esc(m.author || "未知作者") +
+          (bits.length ? "" : "") +
+          "</span>";
+        if (bits.length) {
+          meta =
+            '<span class="mod-meta">' +
+            esc(m.author || "未知作者") +
+            '<span style="opacity:.5">|</span>' +
+            bits.join(" ") +
+            "</span>";
+        }
+        return (
+          '<button type="button" class="mod-row' +
+          (m.id === state.selectedId ? " is-active" : "") +
+          '" data-id="' +
+          esc(m.id) +
+          '" role="option" aria-selected="' +
+          (m.id === state.selectedId) +
+          '">' +
+          nameBlock(m) +
+          meta +
+          "</button>"
+        );
+      })
+      .join("");
+
+    el.list.innerHTML = html;
+  }
+
+  // ---------------------------------------------------------------- 订阅视图
+
+  // 标签中文名：优先对照表，没有对照的保留原文，不硬翻。
+  function tagLabel(t) {
+    return TAG_CN[t] || t;
+  }
+
+  function subTags(mod) {
+    return mod.tags || [];
+  }
+
+  // 20 组：19 个标签类目 + 未标注。
+  // 实测平均每个模组 2.5 个标签、最多 14 个，单归属会整类消失
+  // （Dungeons 10 / Furniture 13 / Planets 5 / Ships 5 / Food 6 / Cheats 7 / Quests 2 都被别的标签盖住）。
+  // 「按标签类别排布」的真实语义就是一个模组可以在多个类别下出现，这和工坊本身一致。
+  function buildSubGroups() {
+    var order = Object.keys(TAG_CN);
+    var buckets = {};
+    order.forEach(function (t) {
+      buckets[t] = [];
+    });
+    buckets.__none = [];
+
+    state.mods.forEach(function (m) {
+      var ts = subTags(m);
+      if (!ts.length) {
+        buckets.__none.push(m);
+        return;
+      }
+      ts.forEach(function (t) {
+        if (!buckets[t]) buckets[t] = [];
+        buckets[t].push(m);
+      });
+    });
+
+    // 组按模组数降序，未标注固定最后：大组在前符合「先看占多数的东西」。
+    var groups = order
+      .map(function (t) {
+        return { key: t, label: tagLabel(t), mods: buckets[t] || [] };
+      })
+      .filter(function (g) {
+        return g.mods.length > 0;
+      })
+      .sort(function (a, b) {
+        return b.mods.length - a.mods.length;
+      });
+
+    if (buckets.__none.length) {
+      groups.push({ key: "__none", label: "未标注标签", mods: buckets.__none, isNone: true });
+    }
+    return groups;
+  }
+
+  // 状态项。五类按优先级排，封顶 3 项。
+  // 实测分布：0 项 56 / 1 项 33 / 2 项 11 / 3 项 0，所以 3 是天花板不是目标。
+  // 「顺序参照全部已解析」「简介无中文」等 79% 触发的项折叠到详情页——写出来是「一切正常」。
+  function subStatus(mod) {
+    var items = [];
+
+    var req = mod.requires || [];
+    var reqMissing = req.filter(function (r) {
+      return r.status !== "resolved" && r.status !== "builtin";
+    });
+    if (reqMissing.length) {
+      items.push({ k: "missing", text: "缺少 " + reqMissing.length + " 个必需依赖", warn: true });
+    }
+
+    var refs = (mod.loadAfter || []).concat(mod.loadBefore || []).concat(mod.optional || []);
+    var refMissing = refs.filter(function (r) {
+      return r.status === "not-present";
+    });
+    // 措辞只声称扫描范围内没找到。「未安装」「缺失依赖」等于声称我们知道它存在于
+    // 工坊且未被订阅，这个数据我们没有：workshop.ok 实测 100/100 为 false。
+    if (refMissing.length) {
+      items.push({ k: "refmiss", text: "参照 " + refMissing.length + " 个模组本机未找到", warn: true });
+    }
+
+    var acc = 0;
+    var dep = mod.dependents || {};
+    ["required", "optional", "loadAfter", "loadBefore"].forEach(function (key) {
+      acc += (dep[key] || []).length;
+    });
+    if (acc) {
+      items.push({ k: "acc", text: "被 " + acc + " 个模组参照" });
+    }
+
+    if (mod.source !== "steam_workshop") {
+      items.push({ k: "local", text: "本机 mods 目录" });
+    }
+
+    var nm = (mod.name || "") + " " + (mod.workshopTitle || "") + " " + (mod.titleCn || "");
+    if (RE_PATCH.test(nm)) {
+      items.push({ k: "patch", text: "名称疑似汉化" });
+    }
+
+    return items.slice(0, 3);
+  }
+
+  // 与 CSS 断点严格对应（styles.css 里 .sub-grid 的四处媒体查询）。
+  // 不同步会让「一行」变成 3+1，第二行右侧留空。
+  function subColumns() {
+    var w = window.innerWidth;
+    if (w <= 720) return 1;
+    if (w <= 1023) return 2;
+    if (w <= 1279) return 3;
+    return 4;
+  }
+
+  function subWorkshopUrl(mod) {
+    if (mod.source !== "steam_workshop" || !mod.sourceId) return "";
+    return "https://steamcommunity.com/sharedfiles/filedetails/?id=" + encodeURIComponent(mod.sourceId);
+  }
+
+  function subCard(mod, groupKey) {
+    var url = subWorkshopUrl(mod);
+    var tags = subTags(mod);
+    var openKey = mod.id;
+    var tagsOpen = !!state.subTagsOpen[openKey];
+
+    // 标签排布顺序按组内语义：先放当前组的标签，再按原顺序补其余，读者先看到「为什么在这个组」。
+    var ordered = tags.slice();
+    var gi = ordered.indexOf(groupKey);
+    if (gi > 0) {
+      ordered.splice(gi, 1);
+      ordered.unshift(groupKey);
+    }
+
+    var TAG_LIMIT = 3;
+    var shownTags = tagsOpen ? ordered : ordered.slice(0, TAG_LIMIT);
+    var restTags = ordered.length - shownTags.length;
+
+    var tagHtml = shownTags
+      .map(function (t) {
+        return '<span class="sub-tag">' + esc(tagLabel(t)) + "</span>";
+      })
+      .join("");
+
+    // 超出用带真实数字的文字入口，不用省略号、不用 +N 计数签：
+    // 数字能核对有没有漏看，省略号不能。
+    if (restTags > 0) {
+      tagHtml +=
+        '<button type="button" class="sub-tag-more" data-moret="' +
+        esc(openKey) +
+        '">其余 ' +
+        restTags +
+        " 个</button>";
+    } else if (tagsOpen && ordered.length > TAG_LIMIT) {
+      tagHtml +=
+        '<button type="button" class="sub-tag-more" data-moret="' +
+        esc(openKey) +
+        '">收起</button>';
+    }
+
+    var tagRow = tags.length ? '<div class="sub-tags">' + tagHtml + "</div>" : "";
+
+    var st = subStatus(mod);
+    var statusHtml = st.length
+      ? '<div class="sub-status">' +
+        st
+          .map(function (s) {
+            return '<span class="sub-status-item' + (s.warn ? " is-warn" : "") + '">' + esc(s.text) + "</span>";
+          })
+          .join('<span class="sub-status-sep">·</span>') +
+        "</div>"
+      : ""; // 零状态整行不渲染。写「无依赖」「一切正常」「—」都是废话备注。
+
+    // 封面：实测 99 张比例 0.62–2.18（中位 1.00，78 张在 0.90–1.20）。
+    // 固定 16:9 + cover 会把 0.62 的竖图裁掉 65%，那是把「省略号」从文字挪到图上。
+    // 用 1:1 框 + contain + 留白板，任何比例都不丢内容。
+    var media = mod.previewUrl
+      ? '<img src="' + esc(mod.previewUrl) + '" alt="" loading="lazy" decoding="async" />'
+      : '<span class="sub-media-none">无封面</span>';
+
+    var orig = mod.name || mod.internalName || "";
+    var cn = (mod.titleCn || "").trim();
+    var nameHtml;
+    if (!cn || cn === orig.trim()) {
+      nameHtml = '<span class="sub-name">' + esc(orig) + "</span>";
+    } else {
+      nameHtml =
+        '<span class="sub-name">' + esc(cn) + "</span>" +
+        '<span class="sub-name-orig">' + esc(orig) + "</span>";
+    }
+
+    // 工坊外链放文字堆最后一行右对齐：标题行右侧放不下（最长 94 字符），
+    // 封面点击语义冲突（图是「看内容」，链是「离开站点」）。
+    var linkHtml = url
+      ? '<div class="sub-foot"><a class="sub-workshop" href="' +
+        esc(url) +
+        '" target="_blank" rel="noopener">创意工坊 ↗</a></div>'
+      : "";
+
+    return (
+      '<article class="sub-card" data-mod="' +
+      esc(mod.id) +
+      '">' +
+      '<div class="sub-media">' +
+      media +
+      "</div>" +
+      '<div class="sub-body">' +
+      '<button type="button" class="sub-name-btn" data-open="' +
+      esc(mod.id) +
+      '">' +
+      nameHtml +
+      "</button>" +
+      tagRow +
+      statusHtml +
+      linkHtml +
+      "</div>" +
+      "</article>"
+    );
+  }
+
+  function renderSubNav(groups, total) {
+    var items = [
+      '<button type="button" class="sub-nav-item' +
+        (state.subGroup === "all" ? " is-active" : "") +
+        '" data-g="all">全部 <span class="sub-nav-num">' +
+        fmtNum(total) +
+        "</span></button>",
+    ];
+    groups.forEach(function (g) {
+      // 组头计数写「服装 27」，不写「27 个」：省字，且用等宽数字对齐。
+      items.push(
+        '<button type="button" class="sub-nav-item' +
+          (state.subGroup === g.key ? " is-active" : "") +
+          '" data-g="' +
+          esc(g.key) +
+          '">' +
+          esc(g.label) +
+          ' <span class="sub-nav-num">' +
+          g.mods.length +
+          "</span></button>"
+      );
+    });
+    el.subNav.innerHTML = items.join("");
+  }
+
+  // 顶部口径句：每个数字都能复算，且必须保留最后一句。
+  // 出边非空 39、入边非空 19、交集 10 → 合计 48，两侧皆无 52。
+  // 不能写成「没有依赖」：mentionsDepsInText 有 34 个模组，那句话会让 34 个变成错信息。
+  function subScopeText() {
+    var mods = state.mods;
+    if (!mods.length) return "";
+    var ws = 0;
+    var local = 0;
+    var refMiss = 0;
+    var reqOk = 0;
+    var allResolved = 0;
+    var acc = 0;
+    var neither = 0;
+
+    mods.forEach(function (m) {
+      if (m.source === "steam_workshop") ws += 1;
+      else local += 1;
+
+      var outs = (m.requires || [])
+        .concat(m.loadAfter || [])
+        .concat(m.loadBefore || [])
+        .concat(m.optional || []);
+      var ins = 0;
+      var d = m.dependents || {};
+      ["required", "optional", "loadAfter", "loadBefore"].forEach(function (k) {
+        ins += (d[k] || []).length;
+      });
+
+      if (
+        outs.some(function (r) {
+          return r.status === "not-present";
+        })
+      ) {
+        refMiss += 1;
+      }
+      if (
+        (m.requires || []).some(function (r) {
+          return r.status === "resolved" || r.status === "builtin";
+        })
+      ) {
+        reqOk += 1;
+      }
+      var la = (m.loadAfter || []).concat(m.loadBefore || []);
+      if (
+        la.length &&
+        la.every(function (r) {
+          return r.status === "resolved";
+        })
+      ) {
+        allResolved += 1;
+      }
+      if (ins) acc += 1;
+      if (!outs.length && !ins) neither += 1;
+    });
+
+    return (
+      ws +
+      " 个来自工坊订阅，" +
+      local +
+      " 个来自本机 mods 目录。" +
+      refMiss +
+      " 个引用了本机未找到的模组，" +
+      reqOk +
+      " 个声明了必需依赖，" +
+      allResolved +
+      " 个的顺序参照全部在本机已找到，" +
+      acc +
+      " 个被其他模组参照。其余 " +
+      neither +
+      " 个在它们自身与「谁参照它」两个方向上都没有关系声明——这不表示它们没有依赖，只表示作者没把这些内容写进 metadata。"
+    );
+  }
+
+  function renderSub() {
+    var groups = buildSubGroups();
+    var q = state.subSearch.trim().toLowerCase();
+
+    el.subScope.textContent = subScopeText();
+
+    if (q) {
+      // 搜索非空即取消分组，变单列表：几个命中散进 20 段里没法用。
+      var hits = state.mods.filter(function (m) {
+        return matchesSearch(m, q);
+      });
+      el.subCount.textContent =
+        "命中 " + fmtNum(hits.length) + " / " + fmtNum(state.mods.length) + " 个模组";
+      el.subNav.innerHTML =
+        '<span class="sub-nav-hint">搜索时不分标签类别，直接列全部命中</span>';
+      el.subGroups.innerHTML =
+        '<div class="sub-grid">' +
+        hits
+          .map(function (m) {
+            return subCard(m, "");
+          })
+          .join("") +
+        "</div>" +
+        (hits.length ? "" : '<p class="sub-empty">没有符合条件的模组。</p>');
+      return;
+    }
+
+    el.subCount.textContent =
+      "共 " +
+      fmtNum(state.mods.length) +
+      " 个模组，" +
+      groups.length +
+      " 个标签类目";
+
+    renderSubNav(groups, state.mods.length);
+
+    var visible = state.subGroup === "all"
+      ? groups
+      : groups.filter(function (g) {
+          return g.key === state.subGroup;
+        });
+
+    // 每次重绘前清空去重台账，否则第二轮会认为全都看过了。
+    state.subSeen = {};
+
+    var html = visible.map(function (g) {
+      // 折叠策略按组大小自动决定，不需要用户设置：≥15 默认展开一行，<15 只显示组头。
+      // 一行 = 4 张（宽屏）。取一行而不是两行是实测结论：两行（8 张）会让首屏
+      // 出现 71 张卡、6.6 屏，且跨组重复 20 张（28%）——同屏看到同一模组两次，
+      // 比看不到更让人怀疑数据。一行 4 张时首屏 4 组 × 4 张，重复降到 6 张。
+      var open =
+        state.subGroup !== "all"
+          ? true
+          : state.subOpen[g.key] !== undefined
+          ? state.subOpen[g.key]
+          : g.mods.length >= 15;
+
+      // 同屏去重：多归属下同一模组会出现在多个组里（实测 100 个模组膨胀成 265 条）。
+      // 「全部」视图里前面组已经展示过的，后面的组默认不再重复展示，
+      // 但仍计入组内总数——组头写 27 就是 27，只是默认那行里排除了已出现过的。
+      // 这样做的好处是首屏每一张卡都是新信息；想看完整某组时点进该组即可全量展开。
+      var modsForGroup = g.mods;
+      if (state.subGroup === "all" && !state.subExpand[g.key]) {
+        modsForGroup = g.mods.filter(function (m) {
+          return !state.subSeen[m.id];
+        });
+      }
+
+      // 展开一行，行宽随断点变：4 列放 4 张、3 列放 3 张……
+      // 固定写 4 时，3 列会把 4 张折成 3+1，第二行右侧空出一大片。
+      // 用 CSS 断点同步的常量，保证「刚好一行」。
+      var perRow = subColumns();
+      var cap = state.subExpand[g.key] ? modsForGroup.length : perRow;
+      var shown = open ? modsForGroup.slice(0, cap) : [];
+      var rest = g.mods.length - shown.length;
+
+      // 只在「全部」视图记录已展示，且只记录真正渲染出来的，
+      // 否则被折叠的组会把名额占掉，后面的组一张都放不出来。
+      if (state.subGroup === "all" && open) {
+        shown.forEach(function (m) {
+          state.subSeen[m.id] = true;
+        });
+      }
+
+      var body = "";
+      if (open) {
+        body =
+          '<div class="sub-grid">' +
+          shown
+            .map(function (m) {
+              return subCard(m, g.isNone ? "" : g.key);
+            })
+            .join("") +
+          "</div>" +
+          (rest > 0
+            ? '<button type="button" class="sub-more" data-moreg="' +
+              esc(g.key) +
+              '">展开本组其余 ' +
+              rest +
+              " 个</button>"
+            : "");
+      }
+
+      return (
+        '<section class="sub-group" id="g-' +
+        esc(g.key) +
+        '">' +
+        '<div class="sub-group-head">' +
+        '<button type="button" class="sub-group-btn" data-toggle="' +
+        esc(g.key) +
+        '" aria-expanded="' +
+        open +
+        '">' +
+        '<span class="sub-group-name">' +
+        esc(g.label) +
+        "</span>" +
+        '<span class="sub-group-num">' +
+        g.mods.length +
+        "</span>" +
+        '<span class="sub-group-caret" aria-hidden="true">' +
+        (open ? "收起" : "展开") +
+        "</span>" +
+        "</button>" +
+        (g.isNone
+          ? '<p class="sub-group-hint">本机包内与工坊页面都没有标签。不按名称猜补类别。</p>'
+          : "") +
+        "</div>" +
+        body +
+        "</section>"
+      );
+    });
+
+    el.subGroups.innerHTML = html.join("") || '<p class="sub-empty">没有可显示的模组。</p>';
+  }
+
+  // ---------------------------------------------------------------- 详情
+
+  function stateLabel(status) {
+    var map = {
+      resolved: "已安装",
+      missing: "本机未找到（必需）",
+      ambiguous: "名称有歧义",
+      "not-present": "本机未找到",
+      builtin: "游戏本体",
+      external: "外部内容",
+      "workshop-declared": "工坊页面声明",
+    };
+    return map[status] || status || "";
+  }
+
+  function stateDotClass(status) {
+    if (status === "missing") return "dot-missing";
+    if (status === "ambiguous") return "dot-ambiguous";
+    if (status === "resolved") return "dot-optional";
+    return "dot-required";
+  }
+
+  function relRow(item, opts) {
+    opts = opts || {};
+    var name = item.targetTitle || item.ref || item.name || item.id;
+    var targetId = item.targetId || item.id;
+    var evidence = item.sourceField ? esc(item.sourceField) : "";
+    var status = item.status || "";
+    var stateTxt = stateLabel(status);
+
+    var nameHtml;
+    if (opts.clickable !== false && targetId && state.byId[targetId]) {
+      nameHtml =
+        '<button type="button" class="rel-name" data-goto="' +
+        esc(targetId) +
+        '">' +
+        esc(name) +
+        "</button>";
+    } else {
+      nameHtml = '<span class="rel-name rel-name-static">' + esc(name) + "</span>";
+    }
+
+    return (
+      '<li class="rel-row">' +
+      '<div class="rel-main">' +
+      nameHtml +
+      (evidence ? '<span class="rel-evidence">' + evidence + "</span>" : "") +
+      "</div>" +
+      (stateTxt
+        ? '<span class="rel-state"><span class="dot ' +
+          stateDotClass(status) +
+          '"></span>' +
+          esc(stateTxt) +
+          "</span>"
+        : "") +
+      "</li>"
+    );
+  }
+
+  // 扇出保护：实测 Race Traits 有 236 条加载顺序声明，全铺开会把「必需依赖」淹掉。
+  // 折叠内容但不折叠事实——折叠按钮上永远带数字。
+  var COLLAPSE_LIMIT = 10;
+
+  function relSection(title, items, opts) {
+    if (!items || !items.length) return "";
+
+    var shown = items;
+    var collapsed = "";
+    if (items.length > COLLAPSE_LIMIT) {
+      shown = items.slice(0, COLLAPSE_LIMIT);
+      var rest = items.slice(COLLAPSE_LIMIT);
+      collapsed =
+        '<ul class="rel-list is-hidden" id="rel-rest-' +
+        esc(title.replace(/\W/g, "")) +
+        '">' +
+        rest
+          .map(function (it) {
+            return relRow(it, opts);
+          })
+          .join("") +
+        "</ul>" +
+        '<button type="button" class="btn btn-quiet btn-sm" data-more="' +
+        esc(title.replace(/\W/g, "")) +
+        '">展开其余 ' +
+        rest.length +
+        " 项</button>";
+    }
+
+    return (
+      '<div class="section">' +
+      '<div class="section-head">' +
+      '<h2 class="section-title">' +
+      esc(title) +
+      "</h2>" +
+      '<span class="section-note">' + items.length + " 项</span>" +
+      "</div>" +
+      // 小节说明只在该语义容易被误读时给（如 includes），不是每节都加废话
+      (opts && opts.note ? '<p class="section-hint">' + esc(opts.note) + "</p>" : "") +
+      '<ul class="rel-list">' +
+      shown
+        .map(function (it) {
+          return relRow(it, opts);
+        })
+        .join("") +
+      "</ul>" +
+      collapsed +
+      "</div>"
+    );
+  }
+
+  function abstractSection(mod) {
+    var original = mod.descriptionClean || "";
+    if (!original) {
+      return (
+        '<div class="section">' +
+        '<div class="section-head"><h2 class="section-title">简介</h2></div>' +
+        '<p class="hint">该模组没有提供简介。</p>' +
+        "</div>"
+      );
+    }
+
+    var isZh = hasChinese(original);
+    var translated = state.translated[mod.id];
+    var showText = isZh ? original : translated && translated.text ? translated.text : original;
+    var long = showText.length > 600;
+
+    var toolbar = "";
+    if (!isZh) {
+      toolbar = '<div class="abstract-toolbar">';
+      if (translated && translated.text) {
+        toolbar +=
+          '<button type="button" class="btn btn-sm" data-abstract="origin">看原文</button>';
+        toolbar +=
+          '<button type="button" class="btn btn-sm" data-abstract="trans">看译文</button>';
+      } else {
+        toolbar +=
+          '<button type="button" class="btn btn-sm" data-abstract="translate"' +
+          (state.translating ? " disabled" : "") +
+          ">" +
+          (state.translating ? "翻译中…" : "翻译简介") +
+          "</button>";
+      }
+      toolbar += "</div>";
+    }
+
+    var originNote = "";
+    if (isZh) {
+      originNote = '<p class="abstract-origin">原文为中文</p>';
+    } else if (translated && translated.text) {
+      originNote =
+        '<p class="abstract-origin">' +
+        esc(translated.engine === "mymemory" ? "机器翻译，仅供参考" : translated.note || "机器翻译") +
+        "</p>";
+    } else {
+      originNote = '<p class="abstract-origin">原文为外文，可直接翻译</p>';
+    }
+
+    var wsLink = "";
+    if (mod.source === "steam_workshop" && mod.sourceId && mod.appId) {
+      wsLink =
+        '<p style="margin:8px 0 0"><a class="link-ext" target="_blank" rel="noopener" href="' +
+        "https://steamcommunity.com/sharedfiles/filedetails/?id=" +
+        esc(mod.sourceId) +
+        '">在创意工坊查看</a></p>';
+    }
+
+    return (
+      '<div class="section">' +
+      '<div class="section-head"><h2 class="section-title">简介</h2>' +
+      (long ? '<span class="section-note">较长</span>' : "") +
+      "</div>" +
+      toolbar +
+      '<div class="abstract-body' +
+      (long ? " is-clipped" : "") +
+      '" id="abstract-body">' +
+      esc(showText) +
+      "</div>" +
+      (long
+        ? '<button type="button" class="btn btn-quiet btn-sm" data-abstract="expand" style="margin-top:6px">展开全文</button>'
+        : "") +
+      originNote +
+      wsLink +
+      "</div>"
+    );
+  }
+
+  // 详情页标题：中文大标题 + 原文小字对照。
+  // 原文用等宽字体和次级色，确保「能对上工坊页面」这件事不被翻译覆盖。
+  function titleBlock(mod) {
+    var orig = mod.name || mod.internalName || "";
+    var cn = (mod.titleCn || "").trim();
+    if (!cn || cn === orig.trim()) {
+      return '<h1 class="detail-title">' + esc(orig) + "</h1>";
+    }
+    return (
+      '<h1 class="detail-title">' + esc(cn) + "</h1>" +
+      '<p class="detail-orig">' + esc(orig) + "</p>"
+    );
+  }
+
+  // ---------------------------------------------------------------- 关系图
+  //
+  // 只用一层辐射，不画全库大图。实测依据：
+  //   · 52/100 个模组出入边全空，全库图会有半个空盘子；
+  //   · Race Traits 单模组 236 条出边，画出来是一团黑线；
+  //   · 没有互指环（双向边数 0），单层布局不会画出回旋箭头。
+  // 所以：只画「以当前模组为中心、左右各一层」的邻域，超量就退回文本列表。
+  // 阈值按真实数据校准：出边规模实测为 236（Race Traits）、32（Project Redemption）、
+  // 17、17、10…，其余都在 10 以下。上限定 24 让 17 这类正常规模照常出图，
+  // 只把 32 与 236 这种病态扇出降级成文本——24 行 × 26px ≈ 650px，仍在一屏内可读。
+  var GRAPH_MAX_PER_SIDE = 24;
+
+  function buildGraph(mod) {
+    var out = [];
+    (mod.requires || []).forEach(function (r) { out.push({ item: r, kind: "required" }); });
+    (mod.loadAfter || []).forEach(function (r) { out.push({ item: r, kind: "loadAfter" }); });
+    (mod.loadBefore || []).forEach(function (r) { out.push({ item: r, kind: "loadAfter" }); });
+    (mod.optional || []).forEach(function (r) { out.push({ item: r, kind: "optional" }); });
+
+    var inn = [];
+    var dep = mod.dependents || {};
+    (dep.required || []).forEach(function (d) { inn.push({ item: d, kind: "required" }); });
+    (dep.loadAfter || []).forEach(function (d) { inn.push({ item: d, kind: "loadAfter" }); });
+    (dep.loadBefore || []).forEach(function (d) { inn.push({ item: d, kind: "loadAfter" }); });
+    (dep.optional || []).forEach(function (d) { inn.push({ item: d, kind: "optional" }); });
+
+    return { out: out, in: inn };
+  }
+
+  function graphSection(mod) {
+    var g = buildGraph(mod);
+    var outN = g.out.length;
+    var inN = g.in.length;
+
+    // 两侧都空就不出图。空图是最典型的「假装有内容」，
+    // 而且这批模组真正的信息是「没有声明」，用一句实话更准。
+    if (!outN && !inN) return "";
+
+    var dense = outN > GRAPH_MAX_PER_SIDE || inN > GRAPH_MAX_PER_SIDE;
+
+    var legend =
+      '<div class="graph-legend">' +
+      '<span class="lg"><span class="lg-line lg-required"></span>必需</span>' +
+      '<span class="lg"><span class="lg-line lg-load"></span>顺序参照</span>' +
+      '<span class="lg"><span class="lg-line lg-optional"></span>可选</span>' +
+      "</div>";
+
+    if (dense) {
+      // 超量时只给数字与入口，不去渲染无法辨认的线团
+      return (
+        '<section class="section graph-block">' +
+        '<h2 class="section-title">关系图</h2>' +
+        '<p class="graph-too-many">' +
+        "它左边有 " + fmtNum(outN) + " 条、右边有 " + fmtNum(inN) + " 条关系，画成图会糊成一团，" +
+        "因此只给清单。" +
+        "</p>" + legend +
+        "</section>"
+      );
+    }
+
+    // 布局：左列节点 ── 竖脊 ── 右列节点，边一律水平直连。
+    // 三种画法都被实测否掉：
+    //   · 所有边汇聚到中心一点 —— 17 条边挤成一团黑，中心标签被糊住；
+    //   · 折线绕到中轴再竖直汇入 —— 竖脊上叠出十几段重合线，看不出谁连谁；
+    //   · 中心标签放在行中间 —— 17 行是奇数，中心必与某一行重合，标签压住节点。
+    // 最终：标签提到顶部作表头，边纯水平，零交叉、零遮挡。
+    var ROW_H = 26;
+    var HEAD_H = 26;
+    var PAD = 8;
+    var rows = Math.max(outN, inN, 1);
+    var H = HEAD_H + rows * ROW_H + PAD * 2;
+    var W = 660;
+
+    var nodeW = 224;
+    var nodeH = 20;
+    var leftX = 70;
+    var rightX = W - 70 - nodeW;
+    var spineX = W / 2;
+
+    var parts = [];
+
+    // 按宽度截断，系数来自浏览器实测而非估算：
+    // "FrackinUniverse"(15 字符) 在 11px 下实测 81px → 半角约 5.4px/字；
+    // 早先按 6.05px 估，导致明明装得下也被截断。
+    function fitLabel(text, boxW, fontSize, isBold) {
+      var halfW = fontSize * (isBold ? 0.53 : 0.49);
+      var fullW = fontSize * 1.0;
+      var budget = boxW - 4;
+      var used = 0;
+      var out = "";
+      for (var k = 0; k < text.length; k++) {
+        var ch = text.charAt(k);
+        var w = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? fullW : halfW;
+        if (used + w > budget) return out.slice(0, Math.max(1, out.length - 1)) + "…";
+        used += w;
+        out += ch;
+      }
+      return out;
+    }
+
+    // 两侧各自垂直居中：左侧 17 条、右侧 4 条时若都从顶开始，
+    // 右侧会在中间留出一大片空档，看图的人会以为右边「少了一半」。
+    var leftTop = HEAD_H + ((rows - outN) * ROW_H) / 2;
+    var rightTop = HEAD_H + ((rows - inN) * ROW_H) / 2;
+
+    // 竖脊覆盖范围：从两侧较高那列的顶排，到较低那列的底排。
+    // 上限受画布高约束，超出会把线条画到画布外面。
+    var colTop = Math.min(leftTop, rightTop);
+    var colBot = Math.max(leftTop, rightTop) + (Math.max(outN, inN) - 1) * ROW_H;
+    var topY = colTop + nodeH / 2;
+    var botY = Math.min(colBot + nodeH / 2 + 6, H - PAD);
+    parts.push(
+      '<line x1="' + spineX + '" y1="' + topY + '" x2="' + spineX + '" y2="' + botY + '" class="g-spine" />'
+    );
+
+    function sideNodes(list, side, startY) {
+      list.forEach(function (entry, i) {
+        var y = startY + i * ROW_H + (ROW_H - nodeH) / 2;
+        var x = side === "left" ? leftX : rightX;
+        var kind = entry.kind;
+        var my = y + nodeH / 2;
+        var fromX = side === "left" ? x + nodeW : x;
+
+        parts.push(
+          '<line x1="' + fromX + '" y1="' + my + '" x2="' + spineX + '" y2="' + my +
+          '" class="g-edge g-' + kind + '" />'
+        );
+
+        var raw = entry.item.targetTitle || entry.item.ref || entry.item.name || entry.item.id || "";
+        // 传满宽，fitLabel 内部已留 4px 内边距；再额外扣会把装得下的名字也截掉
+        var label = fitLabel(raw, nodeW, 11);
+
+        parts.push(
+          '<g class="g-node">' +
+          (entry.item.targetId && state.byId[entry.item.targetId]
+            ? '<rect x="' + x + '" y="' + y + '" width="' + nodeW + '" height="' + nodeH +
+              '" rx="3" class="g-box g-box-link" data-goto="' + esc(entry.item.targetId) + '" />'
+            : '<rect x="' + x + '" y="' + y + '" width="' + nodeW + '" height="' + nodeH +
+              '" rx="3" class="g-box" />') +
+          '<text x="' + (x + nodeW / 2) + '" y="' + (y + 14) + '" class="g-text" text-anchor="middle">' +
+          esc(label) + "</text>" +
+          "</g>"
+        );
+      });
+    }
+
+    sideNodes(g.out, "left", leftTop);
+    sideNodes(g.in, "right", rightTop);
+
+    // 中心标题作表头：位于顶部，永远不会压到节点
+    var centerName = fitLabel(mod.titleCn || mod.name || mod.internalName || "", 160, 12);
+
+    var head =
+      '<text x="' + leftX + '" y="' + (PAD + 12) + '" class="g-side" text-anchor="start">它依赖（' + outN + "）</text>" +
+      '<text x="' + (rightX + nodeW) + '" y="' + (PAD + 12) + '" class="g-side" text-anchor="end">依赖它（' + inN + "）</text>" +
+      '<text x="' + spineX + '" y="' + (PAD + 12) + '" class="g-side g-head-center" text-anchor="middle">' +
+      esc(centerName) + "</text>";
+
+    return (
+      '<section class="section graph-block">' +
+      '<h2 class="section-title">关系图</h2>' +
+      '<div class="graph-scroll">' +
+      '<svg viewBox="0 0 ' + W + " " + H + '" class="graph-svg" role="img" ' +
+      'aria-label="依赖关系图：左侧是它依赖的模组，右侧是依赖它的模组">' +
+      head + parts.join("") +
+      "</svg></div>" + legend +
+      "</section>"
+    );
+  }
+
+  function renderDetail() {
+    var mod = state.byId[state.selectedId];
+    if (!mod) {
+      el.main.innerHTML =
+        '<div class="empty"><p class="empty-title">未选择模组</p><p class="empty-hint">从左侧列表选择一个模组。</p></div>';
+      return;
+    }
+
+    var dep = mod.dependents || {};
+    var requiredBy = dep.required || [];
+    var optionalBy = dep.optional || [];
+    var loadAfterBy = dep.loadAfter || [];
+    var loadBeforeBy = dep.loadBefore || [];
+
+    var metaBits = [];
+    if (mod.author) metaBits.push(esc(mod.author));
+    if (mod.version) metaBits.push(esc(mod.version));
+    if (mod.package && mod.package.kind) metaBits.push(esc(mod.package.kind) + " · " + fmtBytes(mod.package.sizeBytes));
+    if (mod.sourceId) metaBits.push('<span style="font-family:var(--font-mono)">' + esc(mod.sourceId) + "</span>");
+
+    var metaHtml = '<p class="detail-meta">' + metaBits.map(function (b) { return "<span>" + b + "</span>"; }).join("") + "</p>";
+
+    // 内部名与显示名不同（实测 63/100 如此）：工坊里能搜到的只有内部名，提供复制
+    var internalLine = "";
+    if (mod.internalName && mod.internalName !== (mod.name || "")) {
+      internalLine =
+        '<p class="detail-en"><span>' + esc(mod.internalName) + "</span>" +
+        '<button type="button" class="btn btn-quiet btn-sm" data-copy="' + esc(mod.internalName) + '">复制</button></p>';
+    }
+
+    // 依赖计数带。判据是「有没有内容」而不是「统计格是否为 0」：
+    // 实测 StarCore 汉化依赖游戏本体 base、另有 28 个模组有已解析的顺序参照出边，
+    // 按统计格判断会把这些唯一的依赖信息吞掉。
+    var reqCount = (mod.requires || []).length;
+    var loadAfterCount = (mod.loadAfter || []).length + (mod.loadBefore || []).length;
+    var resolvedAfter = (mod.loadAfter || []).concat(mod.loadBefore || []).filter(function (r) {
+      return r.status === "resolved";
+    }).length;
+    var missingRefs = (mod.loadAfter || []).concat(mod.loadBefore || []).filter(function (r) {
+      return r.status === "not-present";
+    }).length;
+
+    var cells = [];
+    if (reqCount) {
+      cells.push('<div class="count-cell"><span class="count-num">' + fmtNum(reqCount) + "</span>" +
+        '<span class="count-label">它依赖</span></div>');
+    }
+    if (requiredBy.length) {
+      cells.push('<div class="count-cell"><span class="count-num">' + fmtNum(requiredBy.length) + "</span>" +
+        '<span class="count-label">被必需</span></div>');
+    }
+    // 已解析与未找到分开显示，各自独立成格，不互相覆盖。
+    // 措辞用「本机未找到」而不是「未安装」：扫描范围是本机目录，
+    // 说「未安装」等于声称我们知道它存在于工坊且未被订阅，而这个数据我们没有
+    // （workshop.ok 实测 100/100 为 false，Web API 不返回依赖字段）。
+    if (resolvedAfter) {
+      cells.push('<div class="count-cell"><span class="count-num">' + fmtNum(resolvedAfter) + "</span>" +
+        '<span class="count-label">参照已找到</span></div>');
+    }
+    if (missingRefs) {
+      cells.push('<div class="count-cell"><span class="count-num is-missing">' + fmtNum(missingRefs) + "</span>" +
+        '<span class="count-label">参照本机未找到</span></div>');
+    }
+    if (optionalBy.length) {
+      cells.push('<div class="count-cell"><span class="count-num">' + fmtNum(optionalBy.length) + "</span>" +
+        '<span class="count-label">被可选</span></div>');
+    }
+
+    var countCells = cells.length
+      ? '<div class="count-band">' + cells.join("") + "</div>"
+      : '<p class="zero-line">本次扫描未发现与它相关的依赖声明。</p>';
+
+    // 陷阱 3：字段空但正文提到依赖，必须提示
+    var warn = "";
+    if (
+      !(mod.requires && mod.requires.length) &&
+      !(mod.optional && mod.optional.length) &&
+      mod.mentionsDepsInText
+    ) {
+      warn =
+        '<p class="warn-note">该模组未声明机器可读依赖，但简介文字里提到了前置要求。安装前请看简介。</p>';
+    }
+
+    var html =
+      '<div class="detail">' +
+      // 返回入口：没有它，从订阅点进详情后就只能靠顶栏切，容易迷路。
+      '<button type="button" class="detail-back" id="detail-back">← 返回订阅</button>' +
+      '<div class="detail-head">' +
+      titleBlock(mod) +
+      internalLine +
+      metaHtml +
+      "</div>" +
+      countCells +
+      warn +
+      // 简介先于关系：53% 的模组没有任何关系数据，若关系占首屏这些页面会是空的
+      abstractSection(mod) +
+      // 图先于清单：图给整体形状，清单给可核对的逐条证据。两者不重复替代。
+      graphSection(mod) +
+      // 「它依赖谁」
+      relSection("必需依赖", mod.requires, {}) +
+      // 措辞按官方语义写：includes 的真实含义是「这些若装了，必须排在我之前」，
+      // 官方文档自己承认这个名字起得不好、易被读成「我包含它们」。
+      // 所以标题不写「建议加载顺序」，写清方向，否则会被误读成「它需要这些」。
+      relSection("有这些内容时，它排在它们之后", mod.loadAfter, {
+        note: "来自 metadata includes。列出的内容没装也可以正常加载，只是缺了联动。",
+      }) +
+      relSection("有这些内容时，它排在它们之前", mod.loadBefore, {
+        note: "来自 metadata sortBefore。同样不是硬要求。",
+      }) +
+      relSection("可选联动", mod.optional, {}) +
+      // 「谁依赖它」
+      relSection("被这些模组必需依赖", requiredBy, {}) +
+      relSection("被这些模组列为顺序参照", loadAfterBy.concat(loadBeforeBy), {}) +
+      relSection("被这些模组可选联动", optionalBy, {}) +
+      "</div>";
+
+    el.main.innerHTML = html;
+    el.main.scrollTop = 0;
+  }
+
+  function renderAll() {
+    renderList();
+    renderSub();
+    renderDetail();
+  }
+
+  // ---------------------------------------------------------------- 交互
+
+  function setView(view) {
+    state.view = view;
+    document.documentElement.setAttribute("data-view", view);
+    el.viewSub.classList.toggle("is-active", view === "subscribe");
+    el.viewDetail.classList.toggle("is-active", view === "detail");
+    el.viewSub.setAttribute("aria-selected", view === "subscribe");
+    el.viewDetail.setAttribute("aria-selected", view === "detail");
+    if (view === "subscribe") renderSub();
+    else renderAll();
+  }
+
+  function selectMod(id) {
+    state.selectedId = id;
+    renderList();
+    renderDetail();
+    setView("detail");
+    el.main.scrollTop = 0;
+  }
+
+  function requestTranslate() {
+    var mod = state.byId[state.selectedId];
+    if (!mod || !mod.descriptionClean) return;
+    state.translating = true;
+    renderDetail();
+
+    var qs =
+      "/api/translate?text=" + encodeURIComponent(mod.descriptionClean) + "&target=zh-CN";
+    fetch(qs, { headers: { Accept: "application/json" } })
+      .then(function (res) {
+        return res.json();
+      })
+      .then(function (data) {
+        if (data && data.text) {
+          state.translated[mod.id] = data;
+        } else {
+          state.translated[mod.id] = {
+            text: "",
+            engine: "failed",
+            note: "翻译服务暂时不可用，请稍后再试。",
+          };
+        }
+      })
+      .catch(function () {
+        state.translated[mod.id] = {
+          text: "",
+          engine: "failed",
+          note: "翻译服务暂时不可用，请稍后再试。",
+        };
+      })
+      .then(function () {
+        state.translating = false;
+        renderDetail();
+      });
+  }
+
+  function bind() {
+    el.viewSub.addEventListener("click", function () {
+      setView("subscribe");
+    });
+    el.viewDetail.addEventListener("click", function () {
+      setView("detail");
+    });
+
+    el.subSearch.addEventListener("input", function () {
+      state.subSearch = el.subSearch.value;
+      renderSub();
+    });
+
+    // 订阅视图采用事件委托：分组、展开标签、展开整组、打开详情都在这里收。
+    el.subRoot.addEventListener("click", function (e) {
+      var navItem = e.target.closest("[data-g]");
+      if (navItem) {
+        state.subGroup = navItem.getAttribute("data-g");
+        renderSub();
+        return;
+      }
+
+      var toggle = e.target.closest("[data-toggle]");
+      if (toggle) {
+        var gk = toggle.getAttribute("data-toggle");
+        var cur =
+          state.subOpen[gk] !== undefined
+            ? state.subOpen[gk]
+            : (buildSubGroups().filter(function (g) {
+                return g.key === gk;
+              })[0] || { mods: [] }).mods.length >= 15;
+        state.subOpen[gk] = !cur;
+        renderSub();
+        return;
+      }
+
+      var moreG = e.target.closest("[data-moreg]");
+      if (moreG) {
+        var gk2 = moreG.getAttribute("data-moreg");
+        state.subExpand[gk2] = true;
+        state.subOpen[gk2] = true;
+        renderSub();
+        return;
+      }
+
+      var moreT = e.target.closest("[data-moret]");
+      if (moreT) {
+        var mk = moreT.getAttribute("data-moret");
+        state.subTagsOpen[mk] = !state.subTagsOpen[mk];
+        renderSub();
+        return;
+      }
+
+      var openBtn = e.target.closest("[data-open]");
+      if (openBtn) {
+        selectMod(openBtn.getAttribute("data-open"));
+      }
+    });
+
+    el.list.addEventListener("click", function (e) {
+      var row = e.target.closest(".mod-row");
+      if (!row) return;
+      selectMod(row.getAttribute("data-id"));
+    });
+
+    el.search.addEventListener("input", function () {
+      state.search = el.search.value;
+      renderList();
+    });
+
+    el.filters.addEventListener("click", function (e) {
+      var btn = e.target.closest(".filter-btn");
+      if (!btn) return;
+      var all = el.filters.querySelectorAll(".filter-btn");
+      Array.prototype.forEach.call(all, function (b) {
+        b.classList.remove("is-active");
+      });
+      btn.classList.add("is-active");
+      state.filter = btn.getAttribute("data-filter");
+      renderList();
+    });
+
+    el.main.addEventListener("click", function (e) {
+      var back = e.target.closest("#detail-back");
+      if (back) {
+        setView("subscribe");
+        return;
+      }
+      var goto = e.target.closest("[data-goto]");
+      if (goto) {
+        selectMod(goto.getAttribute("data-goto"));
+        return;
+      }
+      var act = e.target.closest("[data-abstract]");
+      var more = e.target.closest("[data-more]");
+      var copyEl = e.target.closest("[data-copy]");
+      if (copyEl) {
+        var text = copyEl.getAttribute("data-copy");
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            copyEl.textContent = "已复制";
+            setTimeout(function () {
+              copyEl.textContent = "复制";
+            }, 1500);
+          });
+        }
+        return;
+      }
+      if (more) {
+        var key = more.getAttribute("data-more");
+        var restEl = document.getElementById("rel-rest-" + key);
+        if (restEl) {
+          var opened = restEl.classList.toggle("is-hidden") === false;
+          more.textContent = opened ? "收起" : "展开其余";
+          if (!opened) {
+            var count = restEl.querySelectorAll(".rel-row").length;
+            more.textContent = "展开其余 " + count + " 项";
+          }
+        }
+        return;
+      }
+      if (!act) return;
+      var kind = act.getAttribute("data-abstract");
+      var mod = state.byId[state.selectedId];
+      if (kind === "translate") {
+        requestTranslate();
+      } else if (kind === "expand") {
+        var body = document.getElementById("abstract-body");
+        if (body) {
+          body.classList.toggle("is-open");
+          act.textContent = body.classList.contains("is-open") ? "收起" : "展开全文";
+        }
+      } else if (kind === "origin" || kind === "trans") {
+        var mod2 = state.byId[state.selectedId];
+        if (!mod2) return;
+        var t = state.translated[mod2.id];
+        var bodyEl = document.getElementById("abstract-body");
+        if (!bodyEl || !t || !t.text) return;
+        bodyEl.textContent = kind === "trans" ? t.text : mod2.descriptionClean;
+      }
+    });
+
+    el.themeToggle.addEventListener("click", function () {
+      applyTheme(state.theme === "dark" ? "light" : "dark");
+    });
+
+    // 断点变化要重算「一行几张」，否则拉宽窗口后每组仍停在旧行数。
+    var resizeTimer = null;
+    var lastCols = subColumns();
+    window.addEventListener("resize", function () {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        var now = subColumns();
+        if (now === lastCols) return;
+        lastCols = now;
+        if (state.view === "subscribe" && !state.subSearch.trim()) renderSub();
+      }, 150);
+    });
+
+    el.rescan.addEventListener("click", function () {
+      el.rescan.disabled = true;
+      el.rescan.textContent = "扫描中…";
+      loadAtlas(true)
+        .then(function () {
+          renderAll();
+        })
+        .catch(function (err) {
+          alert("重新扫描失败：" + err.message);
+        })
+        .then(function () {
+          el.rescan.disabled = false;
+          el.rescan.textContent = "重新扫描";
+        });
+    });
+  }
+
+  // ---------------------------------------------------------------- 启动
+
+  function init() {
+    applyTheme(getTheme());
+    bind();
+    loadAtlas(false)
+      .then(function () {
+        renderAll();
+      })
+      .catch(function (err) {
+        el.main.innerHTML =
+          '<div class="empty"><p class="empty-title">读取数据失败</p>' +
+          '<p class="empty-hint">' + esc(err.message) + "</p>" +
+          '<p class="empty-hint">请确认本地服务已启动：python3 server.py</p></div>';
+      });
+  }
+
+  init();
+})();

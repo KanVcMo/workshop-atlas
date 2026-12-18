@@ -1,0 +1,1027 @@
+#!/usr/bin/env python3
+"""工坊星图 · 本地后台
+
+一个零第三方依赖的本地服务，同时承担三件事：
+  1. 托管网站静态文件（app/）
+  2. 调用本地扫描器，输出统一数据集（/api/atlas）
+  3. 抓取 Steam 创意工坊页面，补齐「必需物品」依赖（/api/workshop）
+  4. 代理翻译并缓存（/api/translate）
+
+为什么需要本地服务而不是纯静态页：
+  - 浏览器不允许网页直接读本地磁盘（扫描本地模组做不到）
+  - 浏览器跨域策略不允许网页直接抓 steamcommunity.com
+
+用法：
+  python3 server.py            # 默认 http://127.0.0.1:4173
+  python3 server.py --port 8080
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import html as html_mod
+import json
+import re
+import socketserver
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+ROOT = Path(__file__).resolve().parent
+APP_DIR = ROOT / "app"
+CACHE_DIR = ROOT / "data" / "cache"
+ATLAS_CACHE = CACHE_DIR / "atlas.json"
+WORKSHOP_DIR = CACHE_DIR / "workshop"
+TRANSLATE_DIR = CACHE_DIR / "translate"
+
+for _d in (CACHE_DIR, WORKSHOP_DIR, TRANSLATE_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+SCANNER_VERSION = "0.1.0"
+WORKSHOP_TTL_SECONDS = 7 * 24 * 3600
+
+_FETCH_LOCK = threading.Lock()
+_LAST_FETCH_AT = 0.0
+# Steam 实测对连续抓取返回 429；1.5 秒间隔足够温和，也让单次点击感觉不出延迟。
+_FETCH_INTERVAL = 1.5
+
+
+def _throttle() -> None:
+    global _LAST_FETCH_AT
+    gap = time.time() - _LAST_FETCH_AT
+    if gap < _FETCH_INTERVAL:
+        time.sleep(_FETCH_INTERVAL - gap)
+    _LAST_FETCH_AT = time.time()
+
+# ---------------------------------------------------------------- 文本清理
+
+_BBCODE_MAP = {
+    "b": "", "i": "", "u": "", "h1": "", "h2": "", "h3": "", "hr": "",
+    "list": "", "/*": "", "*/": "", "noparse": "",
+}
+_RE_BBCODE = re.compile(r"\[/?(b|i|u|h1|h2|h3|hr|list|\*|url|img|quote|spoiler|code|noparse)[^\]]*\]", re.I)
+_RE_SB_COLOR = re.compile(r"\^#?[0-9a-fA-F]{6};|\^reset;|\^orange;|\^cyan;|\^yellow;|\^green;|\^red;|\^blue;|\^white;|\^gray;")
+_RE_HTML_TAG = re.compile(r"<[^>]+>")
+
+
+def clean_text(raw: Optional[str]) -> str:
+    """把工坊原文里的 BBCode / Starbound 颜色码 / HTML 标签清成可读纯文本。
+
+    不清理的话，翻译接口会把 `[b]` `^#FF0000;` 当成正文一起翻，输出乱码。
+    """
+    if not raw:
+        return ""
+    text = raw.replace("\r\n", "\n")
+    text = _RE_BBCODE.sub("", text)
+    text = _RE_SB_COLOR.sub("", text)
+    text = _RE_HTML_TAG.sub("", text)
+    text = html_mod.unescape(text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+_RE_DEP_WORD = re.compile(
+    r"\b(requires?|required|dependenc(?:y|ies)|needs?)\b|需要|前置|必须安装|依赖", re.I
+)
+
+
+def mentions_dependency_in_text(raw: Optional[str]) -> bool:
+    """正文里是否提到依赖——用于提示「字段为空不等于无依赖」。
+
+    实测：100 个 Starbound 模组中有 24 个在正文写了 Requires，但机器字段为空。
+    """
+    if not raw:
+        return False
+    return bool(_RE_DEP_WORD.search(clean_text(raw)[:4000]))
+
+
+# ---------------------------------------------------------------- 工坊抓取
+
+_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+
+_RE_TITLE = re.compile(r'<div class="workshopItemTitle">(.*?)</div>', re.S)
+_RE_DESC = re.compile(r'<div class="workshopItemDescription"[^>]*>(.*?)</div>', re.S)
+_RE_REQUIRED_BLOCK = re.compile(r'id="RequiredItems"(.*?)</div>\s*</div>', re.S)
+_RE_REQUIRED_ITEM = re.compile(
+    r'filedetails/\?id=(\d+)"[^>]*>\s*<div class="requiredItem">(.*?)</div>', re.S
+)
+_RE_TAG_ROW = re.compile(r'<div class="workshopTags">(.*?)</div>', re.S)
+_RE_TAG = re.compile(r'<a[^>]*>(.*?)</a>', re.S)
+_RE_SUBS = re.compile(r'(\d[\d,]*)\s*(?:Current Subscribers|个当前订阅者)', re.I)
+
+
+def _strip(s: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", s)).strip()
+
+
+def fetch_workshop(app_id: str, file_id: str, force: bool = False) -> Dict[str, Any]:
+    """抓一个工坊页面，解析出标题、简介、标签与「必需物品」。
+
+    依赖关系的真实来源：
+      - Steam Web API（GetPublishedFileDetails）**不返回依赖字段**，实测 21 个字段里没有任何依赖
+      - 工坊网页 HTML 里有 `RequiredItems` 区块，含依赖项的工坊 ID，可以直接链接
+    所以依赖只能从页面解析，不能靠 API。
+
+    注意限流：Steam 对连续抓取会返回 429。实测批量抓 40 个页面必然被拦，
+    因此这里强制「一次一个 + 间隔 1.5 秒」，且失败结果也要缓存，避免反复撞墙。
+    """
+    cache_file = WORKSHOP_DIR / f"{file_id}.json"
+    if not force and cache_file.exists():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            ttl = WORKSHOP_TTL_SECONDS if cached.get("ok") else 300
+            if time.time() - cached.get("_fetchedAt", 0) < ttl:
+                return cached
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    url = f"https://steamcommunity.com/sharedfiles/filedetails/?id={urllib.parse.quote(file_id)}&l=english"
+    result: Dict[str, Any] = {
+        "fileId": file_id, "appId": app_id, "ok": False, "error": None,
+        "title": "", "description": "", "tags": [], "requiredItems": [],
+        "_fetchedAt": time.time(),
+    }
+
+    with _FETCH_LOCK:
+        _throttle()
+        page: Optional[str] = None
+        for attempt in range(2):
+            req = urllib.request.Request(
+                url, headers={"User-Agent": _UA, "Accept-Language": "en-US,en;q=0.9"}
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    page = resp.read().decode("utf-8", errors="ignore")
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (429, 503) and attempt == 0:
+                    time.sleep(3.0)
+                    continue
+                result["error"] = f"HTTP {exc.code}（Steam 限流，稍后再试）" if exc.code == 429 else f"HTTP {exc.code}"
+                break
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                result["error"] = f"抓取失败：{exc.__class__.__name__}"
+                break
+
+    if page is None:
+        try:
+            cache_file.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+        return result
+
+    m = _RE_TITLE.search(page)
+    if m:
+        result["title"] = _strip(m.group(1))
+    m = _RE_DESC.search(page)
+    if m:
+        result["description"] = clean_text(m.group(1))
+
+    tags: List[str] = []
+    for row in _RE_TAG_ROW.findall(page):
+        tags.extend(_strip(t) for t in _RE_TAG.findall(row) if _strip(t))
+    result["tags"] = tags
+
+    block = _RE_REQUIRED_BLOCK.search(page)
+    if block:
+        for dep_id, dep_title in _RE_REQUIRED_ITEM.findall(block.group(1)):
+            result["requiredItems"].append({"id": dep_id, "title": _strip(dep_title)})
+
+    result["ok"] = bool(result["title"])
+    if not result["ok"] and not result["error"]:
+        result["error"] = "页面结构无法识别"
+
+    try:
+        cache_file.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    return result
+
+
+# ---------------------------------------------------------------- 扫描与归一
+
+_REL_KIND_BY_TYPE = {
+    "requires": "required",
+    "optional": "optional",
+    "loadAfter": "loadAfter",
+    "loadBefore": "loadBefore",
+    "requiredContent": "requiredContent",
+}
+
+
+def run_scan(games: Optional[List[str]] = None, with_hash: bool = False) -> Dict[str, Any]:
+    """调用本地扫描器，返回原始报告。"""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from atlas_scanner.discovery import discover_environment
+    from atlas_scanner.engine import scan_environment
+
+    env = discover_environment(only_games=games)
+    return scan_environment(env, include_hash=with_hash, progress=None)
+
+
+def build_atlas(report: Dict[str, Any], enrich_workshop: bool = False, limit: int = 0) -> Dict[str, Any]:
+    """把扫描器原始报告归一成前端直接可用的结构。
+
+    关键原则（踩过的坑）：
+      - `requires` 与 `loadAfter` 分开，永不合并计数。硬依赖只有 3 条，软加载有 358 条。
+      - 「被依赖」按四种口径分别给，不给单一热度分。
+      - 机器字段为空但正文提到依赖的模组，要显式标记，不能显示成「无依赖」。
+
+    工坊页面默认**不在构建时批量抓取**：实测批量抓 40 个页面会被 Steam 429 限流。
+    改为前端在用户选中某个模组时才按需打 /api/workshop 单条补取。
+    """
+    mods_raw = report.get("mods", [])
+    relations = report.get("relations", [])
+
+    by_id: Dict[str, Dict[str, Any]] = {m["id"]: m for m in mods_raw}
+    by_source: Dict[str, str] = {}
+    for m in mods_raw:
+        sid = m.get("sourceId")
+        if sid:
+            by_source[f'{m.get("game")}:{sid}'] = m["id"]
+
+    buckets: Dict[str, Dict[str, List[Dict[str, Any]]]] = {
+        "required": {}, "optional": {}, "loadAfter": {}, "loadBefore": {},
+    }
+    dependents: Dict[str, Dict[str, List[str]]] = {}
+    for rel in relations:
+        kind = _REL_KIND_BY_TYPE.get(rel.get("type", ""), None)
+        if not kind:
+            continue
+        src = rel.get("from")
+        dst = rel.get("to")
+        record = {
+            "ref": rel.get("targetRef"),
+            "targetId": dst,
+            "targetTitle": by_id.get(dst, {}).get("friendlyName") or rel.get("targetRef"),
+            "status": rel.get("status"),
+            "sourceField": rel.get("sourceField"),
+        }
+        buckets[kind].setdefault(src, []).append(record)
+        if dst:
+            dependents.setdefault(dst, {"required": [], "optional": [], "loadAfter": [], "loadBefore": []})
+            dependents[dst][kind].append(src)
+
+    # 工坊元数据：同样只读磁盘缓存。刷新走 /api/sync（见 sync_metadata），
+    # 不放在构建路径里，避免扫描被网络拖慢或被限流卡死。
+    ws_meta: Dict[str, Dict[str, Any]] = _load_ws_meta_cache()
+
+    # 订阅清单：读本机 acf 文件，纯本地读取，不走网络。
+    subs_state: Dict[str, Any] = {}
+    try:
+        subs_state = read_subscriptions()
+    except Exception:
+        subs_state = {}
+    subs_items: Dict[str, Dict[str, Any]] = subs_state.get("items") or {}
+
+    # 标题译名：**只读本地缓存，构建时不发网络请求**。
+    # 原因：构建/扫描必须是确定性的，不能因为翻译接口挂了就整体失败或拖到几十秒。
+    # 译名由前端在页面加载后单独打一次 /api/titles 补齐，补完再重绘。
+    title_cn: Dict[str, str] = _load_title_cache()
+
+    workshop_cache: Dict[str, Dict[str, Any]] = {}
+    if enrich_workshop:
+        for m in mods_raw:
+            if m.get("source") != "steam_workshop" or not m.get("sourceId"):
+                continue
+            try:
+                ws = fetch_workshop(str(m.get("appId") or ""), m["sourceId"])
+            except Exception as exc:  # 单条失败不影响整体
+                ws = {"ok": False, "error": str(exc)[:120], "requiredItems": []}
+            workshop_cache[m["id"]] = ws
+            if limit and len(workshop_cache) >= limit:
+                break
+
+    mods: List[Dict[str, Any]] = []
+    for m in mods_raw:
+        mid = m["id"]
+        game = m.get("game", "")
+        deps = m.get("dependencies") or {}
+        dep = dependents.get(mid, {"required": [], "optional": [], "loadAfter": [], "loadBefore": []})
+        ws = workshop_cache.get(mid) or {}
+
+        requires = buckets["required"].get(mid, [])
+        # 把工坊页面里声明、但扫描器没解析到的必需项补进来
+        ws_required = []
+        declared_refs = {r["ref"] for r in requires if r.get("ref")}
+        for item in ws.get("requiredItems", []) or []:
+            if item["title"] in declared_refs:
+                continue
+            ws_required.append({
+                "ref": item["title"],
+                "targetId": by_source.get(f'{game}:{item["id"]}'),
+                "targetTitle": item["title"],
+                "status": "workshop-declared",
+                "sourceField": "workshop.RequiredItems",
+            })
+
+        mids = str(m.get("sourceId") or "")
+        wsrec = ws_meta.get(mids) or {}
+        subrec = subs_items.get(mids) or {}
+        # 标签合并：工坊 API 标签与本地 pak metadata 标签互补——
+        # 实测有模组工坊无标签但本地有、也有反之，合并后覆盖 88/100。
+        tag_set: List[str] = []
+        for src in (m.get("tags") or [], wsrec.get("tags") or []):
+            for t in src:
+                if t and t not in tag_set:
+                    tag_set.append(t)
+
+        mods.append({
+            "id": mid,
+            "game": game,
+            "appId": str(m.get("appId") or ws.get("appId") or ""),
+            "source": m.get("source"),
+            "sourceId": m.get("sourceId"),
+            "name": m.get("friendlyName") or m.get("name"),
+            "internalName": m.get("name"),
+            # 中文标题：key 必须与 sync_metadata 的写入 key 一致，否则查不到。
+            # 同步时优先用工坊正式标题翻译，本地 friendlyName 常是内部名，两者不同。
+            "titleCn": (
+                title_cn.get(wsrec.get("title") or "", "")
+                or title_cn.get(m.get("friendlyName") or m.get("name") or "", "")
+                or ""
+            ),
+            "workshopTitle": wsrec.get("title") or "",
+            "workshopSubs": wsrec.get("subscriptions") or 0,
+            # 封面图：无防盗链，前端直接 <img> 引用即可，不用代理
+            "previewUrl": wsrec.get("previewUrl") or "",
+            "workshopViews": wsrec.get("views") or 0,
+            "author": m.get("author") or "",
+            "version": m.get("version") or "",
+            "description": m.get("description") or "",
+            "descriptionClean": clean_text(m.get("description")),
+            # 合并后的标签，去重保序；空数组表示确实没有标签，前端要显式处理
+            "tags": tag_set,
+            # 订阅状态：来自本机 acf，只有「订阅了」这一个事实，
+            # 没有启停标志——不要把它包装成开关。
+            "subscribed": bool(subrec.get("subscribed")),
+            "downloadPresent": bool(subrec.get("downloadPresent")),
+            "updatePending": bool(subrec.get("updatePending")),
+            "sizeOnDisk": subrec.get("sizeOnDisk") or 0,
+            "enabled": bool(m.get("enabled")),
+            "package": {
+                "kind": (m.get("package") or {}).get("kind"),
+                "sizeBytes": (m.get("package") or {}).get("sizeBytes"),
+            },
+            "hasDeclaredDeps": bool(deps.get("required") or deps.get("optional") or deps.get("loadAfter") or deps.get("loadBefore")),
+            "mentionsDepsInText": mentions_dependency_in_text(m.get("description")),
+            "requires": requires + ws_required,
+            "optional": buckets["optional"].get(mid, []),
+            "loadAfter": buckets["loadAfter"].get(mid, []),
+            "loadBefore": buckets["loadBefore"].get(mid, []),
+            "dependents": {
+                "required": dep["required"],
+                "optional": dep["optional"],
+                "loadAfter": dep["loadAfter"],
+                "loadBefore": dep["loadBefore"],
+            },
+            "workshop": {
+                "ok": bool(ws.get("ok")),
+                "error": ws.get("error"),
+                "requiredItems": ws.get("requiredItems") or [],
+            },
+        })
+
+    name_by_id = {m["id"]: m["name"] for m in mods}
+    for m in mods:
+        for key in ("required", "optional", "loadAfter", "loadBefore"):
+            m["dependents"][key] = [
+                {"id": d, "name": name_by_id.get(d, d)} for d in m["dependents"][key]
+            ]
+        for key in ("requires", "optional", "loadAfter", "loadBefore"):
+            for r in m[key]:
+                if r.get("targetId") and not r.get("targetTitle"):
+                    r["targetTitle"] = name_by_id.get(r["targetId"], r.get("ref"))
+
+    summary = report.get("summary", {})
+    games_meta = []
+    by_game = summary.get("byGame", {})
+    labels = {"starbound": "Starbound", "gmod": "Garry's Mod", "tmod": "tModLoader"}
+    for gid, stats in by_game.items():
+        games_meta.append({
+            "id": gid,
+            "label": labels.get(gid, gid),
+            "modCount": stats.get("parsed", 0),
+            "requiredCount": stats.get("hardRelations", 0),
+            "softCount": stats.get("softOrderRelations", 0),
+        })
+
+    return {
+        "schema": "workshop-atlas.atlas.v1",
+        "generatedAt": report.get("generatedAt") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "scannerVersion": report.get("scannerVersion", SCANNER_VERSION),
+        "summary": {
+            "parsedMods": summary.get("parsedMods", 0),
+            "failed": summary.get("failedCandidates", 0),
+            "relations": summary.get("relations", 0),
+            "required": sum(len(m["requires"]) for m in mods),
+            "softOrder": sum(len(m["loadAfter"]) + len(m["loadBefore"]) for m in mods),
+            "missing": sum(1 for r in relations if r.get("status") == "missing"),
+            "ambiguous": sum(1 for r in relations if r.get("status") == "ambiguous"),
+            "unresolvedSoft": sum(1 for r in relations if r.get("status") == "not-present"),
+        },
+        "games": games_meta,
+        "mods": mods,
+        "errors": report.get("errors", []),
+    }
+
+
+# ---------------------------------------------------------------- 工坊元数据批量
+
+_RE_TITLE_CACHE = CACHE_DIR / "titles.json"
+_WS_META_CACHE = CACHE_DIR / "ws-meta.json"
+
+
+def _load_json_dict(path: Path) -> Dict[str, Any]:
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (json.JSONDecodeError, OSError):
+            pass
+    return {}
+
+
+def _load_title_cache() -> Dict[str, Any]:
+    return _load_json_dict(_RE_TITLE_CACHE)
+
+
+def _load_ws_meta_cache() -> Dict[str, Any]:
+    return _load_json_dict(_WS_META_CACHE)
+
+
+def _save_json_dict(path: Path, data: Dict[str, Any]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _parse_acf_pairs(text: str, depth: int = 0) -> Tuple[Dict[str, Any], int]:
+    """解析 Valve ACF（KeyValues）文本。
+
+    这不是 JSON：键值用引号包裹、嵌套用花括号、深度靠缩进区分。
+    返回 (dict, 消费到的行号)。实现只覆盖 ACF 实际用到的语法，不做通用 VDF 解析。
+    """
+    tree: Dict[str, Any] = {}
+    i = 0
+    n = len(text)
+    while i < n:
+        # 跳过空白
+        while i < n and text[i] in " \t\r\n":
+            i += 1
+        if i >= n:
+            break
+        if text[i] == "}":
+            return tree, i + 1
+        if text[i] != '"':
+            i += 1
+            continue
+        # 读键
+        i += 1
+        key_start = i
+        while i < n and text[i] != '"':
+            i += 1
+        key = text[key_start:i]
+        i += 1
+        while i < n and text[i] in " \t\r\n":
+            i += 1
+        if i < n and text[i] == "{":
+            i += 1
+            value, consumed = _parse_acf_pairs(text[i:], depth + 1)
+            tree[key] = value
+            i += consumed
+        elif i < n and text[i] == '"':
+            i += 1
+            val_start = i
+            while i < n and text[i] != '"':
+                i += 1
+            tree[key] = text[val_start:i]
+            i += 1
+        else:
+            i += 1
+    return tree, i
+
+
+def read_subscriptions(app_id: str = "211820") -> Dict[str, Any]:
+    """读取本机该游戏的订阅清单。
+
+    来源是 `<library>/steamapps/workshop/appworkshop_<appid>.acf` 的
+    `WorkshopItemsInstalled` 区块。实测该文件**没有任何启停标志**
+    （无 enabled / disabled 字段），所以只能知道「订阅了」，不能知道「启用了」。
+    这一点必须在界面上说清，不能编造一个开关。
+
+    同时给出已安装目录是否存在，用于识别「订阅了但文件不在」的异常态。
+    """
+    from atlas_scanner import discovery
+
+    result: Dict[str, Any] = {"appId": app_id, "items": {}, "source": "", "ok": False}
+    try:
+        env = discovery.discover_environment(only_games=["starbound"])
+    except Exception:
+        return result
+
+    game_env = env.games.get("starbound")
+    if not game_env:
+        return result
+
+    workshop_dirs = list(getattr(game_env, "workshop_dirs", []) or [])
+    had_file = False
+    downloaded = set()
+    for root in workshop_dirs:
+        try:
+            for child in root.iterdir():
+                if child.is_dir() and child.name.isdigit():
+                    downloaded.add(child.name)
+        except OSError:
+            pass
+
+    for root in workshop_dirs:
+        # root 形如 `<library>/steamapps/workshop/content/<appid>`，
+        # acf 在 `steamapps/workshop/` 下，所以要从 root 往上退两级再定位，
+        # 直接取 root.parent 会落到 content/ 目录，找不到文件。
+        candidates = [
+            root.parent.parent / f"appworkshop_{app_id}.acf",
+            root.parent / f"appworkshop_{app_id}.acf",
+            root / f"appworkshop_{app_id}.acf",
+        ]
+        acf = next((c for c in candidates if c.exists()), None)
+        if acf is None:
+            continue
+        had_file = True
+        try:
+            tree, _ = _parse_acf_pairs(acf.read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            continue
+        installed = (tree.get("AppWorkshop") or {}).get("WorkshopItemsInstalled") or {}
+        details = (tree.get("AppWorkshop") or {}).get("WorkshopItemDetails") or {}
+        for fid, rec in installed.items():
+            if not str(fid).isdigit():
+                continue
+            det = details.get(fid) or {}
+            result["items"][str(fid)] = {
+                "fileId": str(fid),
+                "subscribed": True,
+                "downloadPresent": str(fid) in downloaded,
+                "sizeOnDisk": int(rec.get("size") or 0),
+                "timeUpdated": int(rec.get("timeupdated") or 0),
+                "manifest": rec.get("manifest") or "",
+                "latestTimeUpdated": int(det.get("latest_timeupdated") or 0),
+                "latestManifest": det.get("latest_manifest") or "",
+            }
+        result["source"] = str(acf)
+        break
+
+    if had_file:
+        result["ok"] = True
+        # 有更新但未下载：manifest 不一致说明 Steam 还没拉新版本。
+        # 这个判据只在两边都非空时成立，否则会全员误报。
+        stale = 0
+        for rec in result["items"].values():
+            lm = rec.get("latestManifest") or ""
+            cm = rec.get("manifest") or ""
+            if lm and cm and lm != cm:
+                stale += 1
+                rec["updatePending"] = True
+        result["updatePending"] = stale
+    return result
+
+
+def sync_metadata(rebuild: bool = False) -> Dict[str, Any]:
+    """拉一次工坊元数据 + 补译标题，写盘。这是唯一会发网络请求的元数据入口。
+
+    返回同步结果摘要，供前端显示「已补全 N 个标题」。
+    """
+    atlas = load_atlas(rebuild=rebuild)
+    mods = atlas.get("mods") or []
+    ws_ids = [str(m.get("sourceId")) for m in mods
+              if m.get("source") == "steam_workshop" and m.get("sourceId")]
+
+    # appId 按模组各自的游戏给，跨游戏也能一次拿全
+    app_by_id: Dict[str, str] = {}
+    for m in mods:
+        sid = str(m.get("sourceId") or "")
+        if sid and m.get("appId"):
+            app_by_id[sid] = str(m["appId"])
+
+    meta = _load_ws_meta_cache()
+    # 补全判据从「有没有这条」改成「有没有关键字段」：
+    # 旧缓存是加 previewUrl 之前写的，只按存在性判断会永远补不上封面图。
+    def _needs_refresh(fid: str) -> bool:
+        rec = meta.get(fid)
+        if not isinstance(rec, dict):
+            return True
+        if not rec.get("title"):
+            return True
+        # previewUrl 允许为空（确实没图），但字段必须在，否则说明是旧缓存
+        return "previewUrl" not in rec
+
+    missing = [i for i in ws_ids if _needs_refresh(i)]
+    got = 0
+    if missing:
+        fetched = fetch_workshop_batch(missing, app_by_id.get(missing[0], ""))
+        got = len(fetched)
+        meta.update(fetched)
+        _save_json_dict(_WS_META_CACHE, meta)
+
+    # 标题译名：优先用工坊返回的正式标题（本地 friendlyName 常是内部名）
+    titles: List[str] = []
+    seen = set()
+    for m in mods:
+        for cand in (m.get("workshopTitle"), m.get("name")):
+            if cand and cand not in seen:
+                seen.add(cand)
+                titles.append(cand)
+
+    titles_done = 0
+    pending_titles = [t for t in titles if not has_chinese(t) and t not in _load_title_cache()]
+    if pending_titles:
+        titles_done = len(translate_titles(pending_titles))
+
+    # 把新拿到的工坊标题回填进 atlas 缓存，省一次重扫
+    stripped = atlas
+    for m in stripped.get("mods") or []:
+        rec = meta.get(str(m.get("sourceId") or "")) or {}
+        if rec.get("title"):
+            m["workshopTitle"] = rec["title"]
+        if rec.get("subscriptions"):
+            m["workshopSubs"] = rec["subscriptions"]
+
+    title_cache = _load_title_cache()
+    for m in stripped.get("mods") or []:
+        key = m.get("workshopTitle") or m.get("name") or ""
+        if key and key in title_cache:
+            m["titleCn"] = title_cache[key]
+
+    _save_json_dict(ATLAS_CACHE, stripped)
+
+    return {
+        "ok": True,
+        "workshopFetched": got,
+        "titlesTranslated": titles_done,
+        "workshopCached": len(meta),
+        "titlesCached": len(title_cache),
+    }
+
+
+
+def fetch_workshop_batch(file_ids: List[str], app_id: str = "") -> Dict[str, Dict[str, Any]]:
+    """批量取工坊作品的标题与简介。
+
+    与单条抓页面不同，这个走 Steam Web API，一次可拿多个、跨游戏都有效、不会 429。
+    实测一次请求同时取到 Starbound 与 HITMAN 的模组信息。
+
+    注意：API **不返回依赖字段**，依赖仍必须靠页面解析。这里只取标题/简介/标签。
+    """
+    out: Dict[str, Dict[str, Any]] = {}
+    ids = [i for i in file_ids if i and str(i).isdigit()]
+    if not ids:
+        return out
+
+    # API 单次上限约 100，分批
+    for i in range(0, len(ids), 100):
+        chunk = ids[i : i + 100]
+        body = urllib.parse.urlencode(
+            [("itemcount", str(len(chunk)))]
+            + [(f"publishedfileids[{n}]", fid) for n, fid in enumerate(chunk)]
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/",
+            data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            continue
+
+        for item in (data.get("response") or {}).get("publishedfiledetails", []) or []:
+            fid = str(item.get("publishedfileid") or "")
+            if not fid:
+                continue
+            out[fid] = {
+                "fileId": fid,
+                "appId": str(item.get("consumer_app_id") or app_id),
+                "title": item.get("title") or "",
+                "description": clean_text(item.get("description") or ""),
+                "tags": [t.get("tag") for t in (item.get("tags") or []) if t.get("tag")],
+                "subscriptions": item.get("subscriptions") or 0,
+                "timeUpdated": item.get("time_updated") or 0,
+                # 封面图：实测无防盗链、CORS 为 *，可直接 <img> 引用。
+                # 响应头是 application/octet-stream，只能走图片标签，不能当文本取。
+                "previewUrl": item.get("preview_url") or "",
+                "views": item.get("views") or 0,
+                "favorited": item.get("favorited") or 0,
+                "fileSize": item.get("file_size") or 0,
+            }
+    return out
+
+
+def translate_titles(titles: List[str], target: str = "zh-CN") -> Dict[str, str]:
+    """批量翻译标题，带缓存。
+
+    标题短，逐条走 MyMemory 太快会被限流，因此合并成少量请求 + 本地缓存。
+    已缓存的直接命中，不会重复请求。
+    """
+    cache = _load_title_cache()
+    result: Dict[str, str] = {}
+    pending: List[str] = []
+
+    for t in titles:
+        if not t:
+            continue
+        if has_chinese(t):
+            result[t] = t
+            continue
+        if t in cache:
+            result[t] = cache[t]
+            continue
+        pending.append(t)
+
+    # 单次合并多条可显著减少请求数；分隔符用换行，翻译后按行拆回
+    for i in range(0, len(pending), 12):
+        chunk = pending[i : i + 12]
+        joined = "\n".join(chunk)
+        out = translate_text(joined, target)
+        lines = (out.get("text") or "").split("\n")
+        if len(lines) == len(chunk):
+            for src, dst in zip(chunk, lines):
+                dst = dst.strip()
+                if dst:
+                    result[src] = dst
+                    cache[src] = dst
+        else:
+            # 行数对不上就别猜，逐条补
+            for src in chunk:
+                single = translate_text(src, target)
+                if single.get("text"):
+                    result[src] = single["text"]
+                    cache[src] = single["text"]
+
+    try:
+        _save_json_dict(_RE_TITLE_CACHE, cache)
+    except OSError:
+        pass
+    return result
+
+
+
+
+_RE_CN = re.compile(r"[\u4e00-\u9fff]")
+
+
+def has_chinese(text: str) -> bool:
+    return bool(_RE_CN.search(text))
+
+
+def translate_text(text: str, target: str = "zh-CN") -> Dict[str, Any]:
+    """翻译一段文本，落盘缓存。
+
+    引擎顺序：
+      1. 若配置了 OpenAI 兼容端点（ATLAS_LLM_BASE / ATLAS_LLM_KEY / ATLAS_LLM_MODEL），走自己的模型
+      2. 否则走 MyMemory 免费接口（无需 key，有速率限制）
+
+    注意：翻译前必须已清理 BBCode 与颜色码，否则译文会混入乱码。
+    """
+    text = clean_text(text)
+    if not text:
+        return {"text": "", "engine": "none", "cached": False}
+    if has_chinese(text):
+        return {"text": text, "engine": "original-zh", "cached": False}
+
+    key = hashlib.sha256(f"{target}:{text}".encode("utf-8")).hexdigest()[:32]
+    cache_file = TRANSLATE_DIR / f"{key}.json"
+    if cache_file.exists():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            cached["cached"] = True
+            return cached
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    llm_base = os_getenv("ATLAS_LLM_BASE")
+    if llm_base:
+        out = _translate_via_llm(text, target, llm_base)
+        if out:
+            out["cached"] = False
+            cache_file.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+            return out
+
+    out = _translate_via_mymemory(text, target)
+    if out:
+        out["cached"] = False
+        cache_file.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+        return out
+
+    return {"text": "", "engine": "failed", "cached": False}
+
+
+def os_getenv(name: str) -> Optional[str]:
+    import os
+    value = os.environ.get(name)
+    return value.strip() if value and value.strip() else None
+
+
+def _chunk(text: str, size: int = 480) -> List[str]:
+    """MyMemory 单次请求有长度限制，按句切块。"""
+    if len(text) <= size:
+        return [text]
+    parts = re.split(r"(?<=[.!?。！？\n])\s*", text)
+    chunks, buf = [], ""
+    for p in parts:
+        if len(buf) + len(p) > size and buf:
+            chunks.append(buf)
+            buf = p
+        else:
+            buf += (" " if buf else "") + p
+    if buf:
+        chunks.append(buf)
+    return chunks
+
+
+def _translate_via_mymemory(text: str, target: str) -> Optional[Dict[str, Any]]:
+    out_parts: List[str] = []
+    for part in _chunk(text):
+        if not part.strip():
+            continue
+        query = urllib.parse.urlencode({"q": part[:500], "langpair": f"en|{target}"})
+        url = f"https://api.mymemory.translated.net/get?{query}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": _UA})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            translated = (data.get("responseData") or {}).get("translatedText")
+            if not translated or "MYMEMORY WARNING" in translated.upper():
+                return None
+            out_parts.append(html_mod.unescape(translated))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            return None
+    if not out_parts:
+        return None
+    return {"text": "\n".join(out_parts), "engine": "mymemory", "note": "机器翻译，仅供参考"}
+
+
+def _translate_via_llm(text: str, target: str, base: str) -> Optional[Dict[str, Any]]:
+    """调用 OpenAI 兼容接口。用户想接自己的模型时配置环境变量即可。"""
+    import os
+    model = os.environ.get("ATLAS_LLM_MODEL", "gpt-4o-mini")
+    key = os.environ.get("ATLAS_LLM_KEY", "")
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "你是模组说明翻译。保持技术名词原样，只输出译文，不要解释。"},
+            {"role": "user", "content": f"把下面内容翻译成简体中文：\n\n{text[:6000]}"},
+        ],
+        "temperature": 0.2,
+    }
+    req = urllib.request.Request(
+        base.rstrip("/") + "/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        content = data["choices"][0]["message"]["content"].strip()
+        return {"text": content, "engine": f"llm:{model}", "note": "模型翻译，仅供参考"}
+    except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError, OSError):
+        return None
+
+
+# ---------------------------------------------------------------- HTTP 层
+
+_ATLAS_LOCK = threading.Lock()
+
+
+def load_atlas(rebuild: bool = False) -> Dict[str, Any]:
+    """取当前数据集；有缓存读缓存，无缓存则现扫一遍。"""
+    with _ATLAS_LOCK:
+        if not rebuild and ATLAS_CACHE.exists():
+            try:
+                return json.loads(ATLAS_CACHE.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                pass
+        report = run_scan()
+        atlas = build_atlas(report, enrich_workshop=False)
+        ATLAS_CACHE.write_text(json.dumps(atlas, ensure_ascii=False), encoding="utf-8")
+        return atlas
+
+
+class Handler(SimpleHTTPRequestHandler):
+    server_version = "WorkshopAtlas/1.0"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(APP_DIR), **kwargs)
+
+    def log_message(self, fmt: str, *args) -> None:
+        if "/api/" in (args[0] if args else ""):
+            sys.stderr.write("  %s\n" % (fmt % args))
+
+    def _json(self, payload: Any, status: int = 200) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+
+        if path == "/api/atlas":
+            try:
+                rebuild = query.get("rebuild", ["0"])[0] in ("1", "true", "yes")
+                self._json(load_atlas(rebuild=rebuild))
+            except Exception as exc:
+                self._json({"error": f"{exc.__class__.__name__}: {exc}"}, 500)
+            return
+
+        if path == "/api/sync":
+            try:
+                rebuild = query.get("rebuild", ["0"])[0] in ("1", "true", "yes")
+                self._json(sync_metadata(rebuild=rebuild))
+            except Exception as exc:
+                self._json({"error": f"{exc.__class__.__name__}: {exc}"}, 500)
+            return
+
+        if path == "/api/subscriptions":
+            try:
+                self._json(read_subscriptions((query.get("appId") or ["211820"])[0]))
+            except Exception as exc:
+                self._json({"error": f"{exc.__class__.__name__}: {exc}"}, 500)
+            return
+
+        if path == "/api/workshop":
+            file_id = (query.get("id") or [""])[0]
+            app_id = (query.get("appId") or [""])[0]
+            if not file_id.isdigit():
+                self._json({"error": "缺少合法的 id"}, 400)
+                return
+            try:
+                self._json(fetch_workshop(app_id, file_id, force=query.get("force", ["0"])[0] == "1"))
+            except Exception as exc:
+                self._json({"error": f"{exc.__class__.__name__}: {exc}"}, 500)
+            return
+
+        if path == "/api/translate":
+            text = (query.get("text") or [""])[0]
+            target = (query.get("target") or ["zh-CN"])[0]
+            if not text:
+                self._json({"error": "缺少 text"}, 400)
+                return
+            self._json(translate_text(text, target))
+            return
+
+        if path in ("/", ""):
+            self.path = "/index.html"
+
+        return super().do_GET()
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="工坊星图本地后台")
+    parser.add_argument("--port", type=int, default=4173)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--scan", action="store_true", help="启动前先扫一遍并刷新数据集")
+    args = parser.parse_args(argv)
+
+    if not APP_DIR.exists():
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+
+    if args.scan or not ATLAS_CACHE.exists():
+        print("首次启动：正在扫描本机模组…", flush=True)
+        atlas = load_atlas(rebuild=True)
+        s = atlas["summary"]
+        print(
+            f'扫描完成：{s["parsedMods"]} 个模组 · 失败 {s["failed"]} · '
+            f'必需依赖 {s["required"]} 条 · 加载顺序 {s["softOrder"]} 条',
+            flush=True,
+        )
+
+    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"工坊星图已启动：http://{args.host}:{args.port}/", flush=True)
+    print("按 Ctrl+C 停止。", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止。", flush=True)
+    finally:
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

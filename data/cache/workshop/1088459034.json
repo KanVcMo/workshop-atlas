@@ -1,0 +1,11 @@
+{
+ "fileId": "1088459034",
+ "appId": "211820",
+ "ok": true,
+ "error": null,
+ "title": "Quickbar Mini (DEPRECATED)",
+ "description": "This mod is now deprecated in favor of Stardust Core Lite, a newer, shinier version with additional features, maintained and updated in sync with Stardust Core. Please update your subscriptions and collections accordingly.- Zia 💜For those still asking (in particular on my other mods that use the Quickbar):Mods listing Quickbar Mini as a dependency will work with the newer Stardust Core Lite. We recommend switching over to Stardust Core Lite. You can still use whichever of the two you want, just not both at the same time.- Silver 🤍A standalone version of the Quickbar from zetaPRIME's StardustLib mod.https://steamcommunity.com/sharedfiles/filedetails/?id=764887546If a mod requires this mod, you may also choose to install StardustLib instead. Installing both mods won't hurt either.The mod replaces the matter manipulator option for quick access to multiple different interfaces.Other mods can easily add their own interfaces to the Quickbar with a simple patch.More information can be found in the Quickbar Mini Wiki[github.com].Some interfaces require you to be in admin mode for access. These have a purple name.Want access without using the \"/admin\" command? Try the Quickbar Unlocker mod.Note that this mod is incompatible with Manipulated UI.https://steamcommunity.com/sharedfiles/filedetails/?id=734627889Here's some mods that utilize the Quickbar!      Mod",
+ "tags": [],
+ "requiredItems": [],
+ "_fetchedAt": 1797559538.0844748
+}

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-view="subscribe">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="工坊星图：查看 Steam 创意工坊模组的依赖关系、被依赖情况与中文摘要。" />
+    <title>工坊星图</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <span class="brand">工坊星图</span>
+        <div class="view-switch" role="tablist" aria-label="视图">
+          <button
+            id="view-sub"
+            class="view-btn is-active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            data-view="subscribe"
+          >
+            订阅
+          </button>
+          <button
+            id="view-detail"
+            class="view-btn"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            data-view="detail"
+          >
+            详情
+          </button>
+        </div>
+        <div class="topbar-actions">
+          <button id="rescan" class="btn btn-quiet" type="button">重新扫描</button>
+          <button id="theme-toggle" class="btn btn-icon" type="button" aria-label="切换深色模式" title="切换深色模式">
+            <span id="theme-icon" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <section class="sub-root" id="sub-root" aria-label="订阅管理">
+        <div class="sub-scroll" id="sub-scroll">
+          <div class="sub-scope">
+            <div class="sub-scope-row">
+              <input
+                id="sub-search"
+                class="input input-search"
+                type="search"
+                placeholder="搜索模组名（中文或原文）、作者、ID"
+                aria-label="搜索模组"
+                autocomplete="off"
+              />
+              <span class="sub-count" id="sub-count">—</span>
+            </div>
+            <p class="sub-scope-text" id="sub-scope-text"></p>
+          </div>
+          <nav class="sub-nav" id="sub-nav" aria-label="按标签分类"></nav>
+          <div class="sub-groups" id="sub-groups"></div>
+        </div>
+      </section>
+
+      <div class="layout" id="layout">
+        <aside class="sidebar" aria-label="模组列表">
+          <div class="sidebar-head">
+            <input
+              id="search"
+              class="input input-search"
+              type="search"
+              placeholder="搜索模组名、作者、ID"
+              aria-label="搜索模组"
+              autocomplete="off"
+            />
+            <div class="filter-row" id="filters" role="group" aria-label="筛选">
+              <button class="filter-btn is-active" type="button" data-filter="all">全部</button>
+              <button class="filter-btn" type="button" data-filter="has-required">有必需依赖</button>
+              <button class="filter-btn" type="button" data-filter="is-dependency">被依赖</button>
+              <button class="filter-btn" type="button" data-filter="untranslated">外文简介</button>
+            </div>
+            <p class="sidebar-count" id="count-line">—</p>
+          </div>
+          <div class="mod-list" id="mod-list" role="listbox" aria-label="模组"></div>
+        </aside>
+
+        <main class="main" id="main">
+          <div class="empty" id="empty-state">
+            <p class="empty-title">正在读取本机模组数据</p>
+            <p class="empty-hint">首次启动需要扫描一次，通常不到一秒。</p>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

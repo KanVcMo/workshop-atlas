@@ -1,0 +1,29 @@
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 运行时产物：本机扫描结果与临时文件。
+# data/cache 是有意提交的（预置译文让朋友首次打开就有中文），
+# 但 data/scan-*.json 这类临时快照属于个人机器状态，不入库。
+data/scan-*.json
+data/*.tmp
+*.log
+
+# 已废弃的旧原型：深色科幻主题（#080c0a + #c7ee72 + 渐变 + 胶囊），
+# 与当前视觉基线完全冲突，保留在本机但不入库，避免有人误clone了旧版。
+workshop-atlas/
+
+# 阶段性方案草稿：内容已整理进 docs/，不留重复文件在根目录。
+PLAN.md
+PLAN-V2.md
+PLAN-V3.md

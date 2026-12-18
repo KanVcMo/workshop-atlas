@@ -1,0 +1,20 @@
+{
+ "fileId": "2010914574",
+ "appId": "211820",
+ "ok": true,
+ "error": null,
+ "title": "Galactic Dungeons + More Planet Info",
+ "description": "GD dungeons now show up with More Planet Info.",
+ "tags": [],
+ "requiredItems": [
+  {
+   "id": "2009744270",
+   "title": "Galactic Dungeons"
+  },
+  {
+   "id": "1117007107",
+   "title": "More Planet Info (work with 1.4.X not guaranteed)"
+  }
+ ],
+ "_fetchedAt": 1797559546.4514298
+}
