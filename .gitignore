@@ -30,4 +30,5 @@ PLAN-V3.md
 
 # worker 测量用的临时页面（__m*.html 等），不入库
 __m*.html
+app/_v*.html
 _serve_tmp.py

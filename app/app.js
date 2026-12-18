@@ -707,6 +707,41 @@
   }
 
   function renderSubNav(groups, total) {
+    // 窄屏用下拉，不用横排按钮。
+    // 实测 360 宽下 25 项折成 8 行、占 330px，把首卡顶到 615px——
+    // 768 高的手机上一张完整卡都看不到（首屏 0 张）。
+    // 下拉只占 44px，省下 286px，首屏从 0 张回到 2 张。
+    // 断点 720 与《点击目标规范》第 19 条一致；按钮仍保留给 ≥721px，
+    // 因为那个宽度下 25 项是 2–4 行、横排还看得出类目分布。
+    var narrow = window.innerWidth <= 720;
+    if (narrow) {
+      var opts = [
+        '<option value="all"' +
+          (state.subGroup === "all" ? " selected" : "") +
+          ">全部 " +
+          fmtNum(total) +
+          "</option>",
+      ];
+      groups.forEach(function (g) {
+        opts.push(
+          '<option value="' +
+            esc(g.key) +
+            '"' +
+            (state.subGroup === g.key ? " selected" : "") +
+            ">" +
+            esc(g.label) +
+            " " +
+            g.mods.length +
+            "</option>"
+        );
+      });
+      el.subNav.innerHTML =
+        '<select class="sub-nav-select" id="sub-nav-select" aria-label="按标签分类">' +
+        opts.join("") +
+        "</select>";
+      return;
+    }
+
     var items = [
       '<button type="button" class="sub-nav-item' +
         (state.subGroup === "all" ? " is-active" : "") +
@@ -1622,6 +1657,19 @@
       renderSub();
     });
 
+    // 窄屏标签下拉。change 不冒泡，不能挂在 click 委托上；
+    // 绑在 subRoot 用捕获阶段收，这样下拉重绘后不需要重新绑定。
+    el.subRoot.addEventListener(
+      "change",
+      function (e) {
+        var sel = e.target;
+        if (!sel || !sel.classList || !sel.classList.contains("sub-nav-select")) return;
+        state.subGroup = sel.value;
+        renderSub();
+      },
+      true
+    );
+
     // 封面图加载失败的回退。挂在这里而不是 renderSub 里，有两个原因：
     //   1. renderSub 在搜索分支有一条提前 return（约 889 行），写在函数尾部
     //      会让搜索视图下的卡片拿不到回退；
@@ -1672,6 +1720,10 @@
         renderSub();
         return;
       }
+
+      // 窄屏下拉：change 不冒泡到 click 委托，所以单独在容器上收一次。
+      // 用 closest 判 select，避免与上面的 [data-g] 分支混。
+      if (e.target.closest(".sub-nav-select")) return;
 
       var toggle = e.target.closest("[data-toggle]");
       if (toggle) {

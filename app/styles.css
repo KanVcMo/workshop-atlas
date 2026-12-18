@@ -1298,6 +1298,29 @@ input {
   gap: 8px 4px;
 }
 
+/* 窄屏（≤720px）标签下拉，替代横排导航。
+ * 为什么必须换，不能靠压缩：
+ *   实测 360 宽下 25 项折成 8 行、导航高 330px，首卡被顶到 615px，
+ *   768 高的视口里一张完整卡都看不到（首屏 0 张）。
+ *   下拉占 1 行 44px，直接省 286px，首屏从 0 张回到 2 张。
+ * 为什么是 44px：触屏档的可点下限，与 .sub-nav-item 在 coarse 下一致。
+ * 为什么只到 720：721px 起 25 项是 2–4 行，横排在那些宽度上还能看出类目分布，
+ *   换成下拉反而藏掉了「哪些类目有内容」这条信息。 */
+.sub-nav-select {
+  display: block;
+  width: 100%;
+  height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-body-ui);
+  line-height: var(--lh-body-ui);
+  font-family: inherit;
+  cursor: pointer;
+}
+
 .sub-nav-item {
   /* 档 2：26 → 32、横向 8 → 10。这一屏有 21–25 个连续目标，给到 36 会把
      两行撑成三行，所以停在 32。 */
