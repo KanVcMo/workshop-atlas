@@ -40,6 +40,29 @@
   --radius-control: 3px;
   --radius-container: 6px;
 
+  /* 字号阶梯：6 档封顶，全站只允许 12 / 13 / 14 / 16 / 20 / 26 这六个字号值。
+     字号与主题无关，只在这里声明一次，不放进 [data-theme="dark"]。
+     12px 只允许出现在 SVG 的 viewBox 内（.g-side），HTML 最小字号是 13px。
+     行高一律写 px 不写倍数：倍数在中文混排里会被行内英文撑开，卡片高度就不可预测。
+     13 与 14 各有两个行高变体，不是新增档位——判据是「这段文字要不要和别的元素
+     一起决定某个容器的高度」：要，用紧凑行高（*-tight / *-ui）；不要，用宽松行高。 */
+  --fs-caption: 12px;
+  --lh-caption: 16px; /* 仅 SVG 坐标空间内使用 */
+  --fs-meta: 13px;
+  --lh-meta: 20px; /* 元信息、证据、区块说明，独立成立 */
+  --fs-meta-tight: 13px;
+  --lh-meta-tight: 18px; /* 状态行、溢出入口、导航内数字、外链，与卡片/按钮共用一行 */
+  --fs-body: 14px;
+  --lh-body: 22px; /* 成句默认：段落、说明、空态 */
+  --fs-body-ui: 14px;
+  --lh-body-ui: 20px; /* 控件与单行名：按钮、导航、列表名、卡片名 */
+  --fs-title: 16px;
+  --lh-title: 24px; /* 区块标题、组名、空态标题、品牌 */
+  --fs-num: 20px;
+  --lh-num: 26px; /* 计数数字 */
+  --fs-display: 26px;
+  --lh-display: 34px; /* 详情页主标题，全站唯一 */
+
   /* 封面边界线：两主题同值。实测在六个背景上 3.13–5.13:1，
      对典型深色游戏截图 #1e2124 是 4.48:1——这是「深色截图糊在深色卡上」的解法。
      不能复用 --line-control：深色值 #626c74 对深色截图只有 3.02:1，划不出边界。 */
@@ -58,7 +81,10 @@
 
   --text: #e4e8ea;
   --text-secondary: #a3adb4;
-  --text-muted: #868f96;
+  /* 原值 #868f96 在选中行背景 --row-active #262e34 上只有 4.19:1（低于正文 4.5:1）。
+     提亮到 #8f98a0 后：canvas 6.09 / surface 5.60 / sunken 6.32 / hover 5.15 / active 4.71，
+     五处全部达标；与原值差 3 级灰度，层级感不变。 */
+  --text-muted: #8f98a0;
 
   --accent: #7fb2d2;
   --accent-hover: #a5cbe2;
@@ -86,8 +112,8 @@ body {
   background: var(--canvas);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
   -webkit-font-smoothing: antialiased;
   display: flex;
   flex-direction: column;
@@ -124,7 +150,8 @@ input {
 }
 
 .brand {
-  font-size: 15px;
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -139,13 +166,16 @@ input {
 }
 
 .view-btn {
-  height: 28px;
-  padding: 0 8px;
+  /* 档 2（控件档）：32px 高、横向 10px。顶栏只有 4 个目标，密度预算宽松，
+     但视图切换是 2 个相邻目标，不升档 3，避免顶栏读成两个按钮块。 */
+  height: 32px;
+  padding: 0 10px;
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--fs-body-ui);
+  line-height: var(--lh-body-ui);
   cursor: pointer;
 }
 
@@ -167,13 +197,15 @@ input {
 /* ---------------------------------------------------------------- 按钮 */
 
 .btn {
-  height: 32px;
+  /* 档 3（主操作档）：36px 高。横向 12px 已达标，不改。 */
+  height: 36px;
   padding: 0 12px;
   border: 1px solid var(--line-control);
   border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-body-ui);
+  line-height: var(--lh-body-ui);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -194,7 +226,10 @@ input {
 .btn:disabled {
   color: var(--text-muted);
   cursor: not-allowed;
-  border-color: var(--line);
+  /* 原为 --line，浅色下 #d8dee3 on #ffffff 只有 1.36:1，控件边界基本消失——
+     用户看到的是「这里没有控件」，而不是「这里有控件但不可用」。
+     --line-control 浅 3.37:1 / 深 3.06:1，过非文本 3:1 门槛。 */
+  border-color: var(--line-control);
 }
 
 .btn-quiet {
@@ -209,7 +244,8 @@ input {
 }
 
 .btn-icon {
-  width: 32px;
+  /* 档 3：图标按钮 36×36（与 .btn 同高，顶栏内两者基线一致） */
+  width: 36px;
   padding: 0;
   border-color: transparent;
   background: transparent;
@@ -222,9 +258,11 @@ input {
 }
 
 .btn-sm {
-  height: 28px;
+  /* 档 2：28 → 32。小号按钮仍比 .btn 小一档，不用升到 36（它与正文并列，不是主操作）。 */
+  height: 32px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-meta-tight);
+  line-height: var(--lh-meta-tight);
 }
 
 /* ---------------------------------------------------------------- 布局 */
@@ -276,12 +314,14 @@ input {
 
 .input {
   width: 100%;
-  height: 32px;
+  /* 档 3：输入框 36px（与 .btn 同高） */
+  height: 36px;
   padding: 0 10px;
   border: 1px solid var(--line-control);
   border-radius: var(--radius-control);
   background: var(--canvas);
-  font-size: 13px;
+  font-size: var(--fs-body-ui);
+  line-height: var(--lh-body-ui);
 }
 
 .input::placeholder {
@@ -303,13 +343,15 @@ input {
 }
 
 .filter-btn {
-  height: 26px;
-  padding: 0 8px;
+  /* 档 2：26 → 32、横向 8 → 10。侧栏 4 个筛选项横排，仍是小控件。 */
+  height: 32px;
+  padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-meta-tight);
+  line-height: var(--lh-meta-tight);
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
@@ -327,7 +369,8 @@ input {
 
 .sidebar-count {
   margin: 8px 0 0;
-  font-size: 12px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -364,14 +407,14 @@ input {
 
 .mod-name {
   display: block;
-  font-size: 13px;
+  font-size: var(--fs-body-ui);
   color: var(--text-secondary);
   /* 不截断：依赖工具里省略号等于无法核对是哪个模组。
      实测 26/100 个名称超出单行宽度，允许换行比丢字安全。 */
   white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-word;
-  line-height: 1.45;
+  line-height: var(--lh-body-ui);
 }
 
 /* 中文标题与原文对照：中文在前作主读，原文在后作核对。
@@ -389,8 +432,8 @@ input {
 .name-orig {
   display: block;
   margin-top: 1px;
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
   letter-spacing: 0;
 }
@@ -401,8 +444,8 @@ input {
 
 .detail-orig {
   margin: 4px 0 0;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
   color: var(--text-muted);
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -413,7 +456,8 @@ input {
   align-items: center;
   gap: 6px;
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -424,11 +468,33 @@ input {
   color: var(--text-secondary);
 }
 
+/* 作者名与「依赖 N」「被依赖」之间的分隔竖线。
+   原来写行内 style="opacity:.5"，等效色浅色 #a2a7ab on #ffffff = 2.43:1、
+   深色 #5f666c on #1b2024 = 2.82:1，都低于非文本 3:1 门槛。
+   改用 --line-control（浅 3.37:1 on surface / 深 3.06:1）。
+   不用 opacity：opacity 会把文字元素整体变淡，是全站禁止的做法。 */
+.mod-meta-sep {
+  color: var(--line-control);
+}
+
+/* 分隔竖线必须跟着行背景一起升级。
+   原因：子元素自己的 color 规则永远优先于父元素继承，所以上面那条
+   「.mod-row:hover/is-active .mod-meta → text-secondary」管不到它。
+   实测留在 --line-control 时，深色选中行 #262e34 上只有 2.57:1、浅色
+   #e8edf1 上 2.79:1，都低于非文本 3:1。
+   升到 --text-muted 而不是 --text-secondary：它俩之间要留一个衰减档，
+   否则分隔线和不带分隔线时一样重，反而更难分辨是「分开了」。 */
+.mod-row:hover .mod-meta-sep,
+.mod-row.is-active .mod-meta-sep {
+  color: var(--text-muted);
+}
+
 .flag {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-secondary);
 }
 
@@ -471,19 +537,24 @@ input {
 }
 
 /* 返回入口做成文字链接，不做带框按钮：它是导航，不是动作。 */
+/* 返回订阅：原 24.8px 高、零横 padding（擦线过 WCAG 2.5.8 的 24px，但不够好用）。
+   撑到档 2。允许负 margin：它在 .detail 的普通流里，不与别的热区相邻。 */
 .detail-back {
-  display: inline-block;
-  margin: 0 0 12px;
-  padding: 2px 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  margin: 0 0 12px -8px;
+  padding: 6px 8px;
   border: 0;
   background: transparent;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--fs-body-ui);
+  line-height: var(--lh-body-ui);
   cursor: pointer;
 }
 
 .detail-back:hover {
-  color: var(--accent);
+  color: var(--accent-hover);
   text-decoration: underline;
 }
 
@@ -493,9 +564,9 @@ input {
 
 .detail-title {
   margin: 0;
-  font-size: 26px;
+  font-size: var(--fs-display);
   font-weight: 600;
-  line-height: 1.3;
+  line-height: var(--lh-display);
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -504,7 +575,8 @@ input {
 .detail-en {
   margin: 6px 0 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
   word-break: break-all;
   display: flex;
@@ -515,7 +587,8 @@ input {
 
 .detail-meta {
   margin: 12px 0 0;
-  font-size: 12px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
   display: flex;
   flex-wrap: wrap;
@@ -550,9 +623,9 @@ input {
 
 .count-num {
   display: block;
-  font-size: 20px;
+  font-size: var(--fs-num);
   font-weight: 600;
-  line-height: 1.2;
+  line-height: var(--lh-num);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
 }
@@ -570,7 +643,8 @@ input {
 .count-label {
   display: block;
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -583,7 +657,8 @@ input {
   padding: 12px 0;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
-  font-size: 12px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
   color: var(--text-muted);
 }
 
@@ -607,21 +682,23 @@ input {
 
 .section-title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
   font-weight: 600;
   letter-spacing: 0.01em;
 }
 
 .section-note {
-  font-size: 11px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
 }
 
 /* 小节语义说明：只在字段名本身易被误读时出现，不给每节加 */
 .section-hint {
   margin: 8px 0 0;
-  font-size: 11px;
-  line-height: 1.6;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
 }
 
@@ -637,10 +714,15 @@ input {
   padding: 12px 0 4px;
 }
 
+/* viewBox 宽就是 660。写 width:100% 会让 SVG 内的字号被容器宽度反向缩放：
+   容器 480px 时缩放 0.727，13px 实际只剩 9.45px、12px 只剩 8.7px——
+   这是全站唯一「放大后被缩放又缩回去」的地方，也是为什么单改 CSS 字号没用。
+   改成固定 660px 宽后，viewBox 与渲染尺寸 1:1，CSS 字号即实际字号。
+   窄屏走 .graph-scroll 的横向滚动，而不是把图和字一起缩小。 */
 .graph-svg {
   display: block;
-  width: 100%;
-  min-width: 480px;
+  width: 660px;
+  min-width: 660px;
   height: auto;
 }
 
@@ -660,20 +742,20 @@ input {
 
 .g-text {
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: var(--fs-meta);
   fill: var(--text-secondary);
   pointer-events: none;
 }
 
 /* 表头中央的中心模组名：当前模组，比两侧列标题更重 */
 .g-head-center {
-  font-size: 11px;
+  font-size: var(--fs-body);
   font-weight: 600;
   fill: var(--text);
 }
 
 .g-side {
-  font-size: 10px;
+  font-size: var(--fs-caption);
   fill: var(--text-muted);
   letter-spacing: 0.02em;
 }
@@ -713,7 +795,8 @@ input {
   flex-wrap: wrap;
   gap: 14px;
   padding-top: 10px;
-  font-size: 11px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
 }
 
@@ -744,8 +827,8 @@ input {
 
 .graph-too-many {
   margin: 10px 0 0;
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
   color: var(--text-secondary);
 }
 
@@ -756,16 +839,29 @@ input {
   padding: 0;
 }
 
+/* 关系行列表。
+   可点行是 <li> 里套一个整行 <button>（热区 48px），不可点行是 <li> 里套 .rel-row-inner。
+   所以布局与分隔线都落到内层元素上，.rel-row 本身只做列表项容器，
+   否则内外两层各画一条 border-bottom，行间会出现双线。
+   不用 :has() 判断内层类型：那会把兼容性绑在 Chrome 105+，
+   而这里用一个显式类就能表达同一件事。 */
 .rel-row {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 9px 0;
-  border-bottom: 1px solid var(--line);
+  display: block;
   min-height: 48px;
 }
 
-.rel-row:last-child {
+.rel-row-btn,
+.rel-row-inner {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.rel-row:last-child .rel-row-btn,
+.rel-row:last-child .rel-row-inner {
   border-bottom: 0;
 }
 
@@ -776,25 +872,49 @@ input {
 
 .rel-name {
   display: block;
-  font-size: 13px;
+  font-size: var(--fs-body-ui);
+  line-height: var(--lh-body-ui);
   color: var(--text);
   white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-word;
-  background: none;
+}
+
+/* 整行按钮：把 48px 的现成行高直接当热区，不给名称单独加 padding。
+   为什么不是只给名称加 padding：那只有 28.8px 高，触屏不够 44px，
+   且负 margin 会让证据字段下移、与 .rel-row 的 9px padding 叠加后行高偏挤。
+   可点行里名称用强调色（它是动作），不可点行保持次级色（它是信息）。 */
+.rel-row-btn {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  min-height: 48px;
+  padding: 9px 0;
   border: 0;
-  padding: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
   text-align: left;
   cursor: pointer;
+  font: inherit;
 }
 
-button.rel-name {
-  color: var(--accent);
-  text-decoration: none;
+.rel-row-btn:hover {
+  background: var(--row-hover);
 }
 
-button.rel-name:hover {
+.rel-row-btn:active {
+  background: var(--row-active);
+}
+
+.rel-row-btn:hover .rel-name {
   text-decoration: underline;
+}
+
+/* 可点行里的名称是动作，用强调色；.rel-name-static 是不可点的信息，用次级色。 */
+.rel-name-link {
+  color: var(--accent);
 }
 
 .rel-name-static {
@@ -804,7 +924,8 @@ button.rel-name:hover {
 .rel-evidence {
   display: block;
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
   font-family: var(--font-mono);
   overflow: hidden;
@@ -814,8 +935,12 @@ button.rel-name:hover {
 
 .rel-state {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-secondary);
+  /* 500 的含义固定为「可点」或「主标签」。这两个词是「凭什么说这是必需/未安装」的
+     判断依据，原来是全站最小的字（11px/400），补一档字重强化它是本节的重点。 */
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -835,8 +960,8 @@ button.rel-name:hover {
 }
 
 .abstract-body {
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: var(--fs-body);
+  line-height: 24px;
   color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
@@ -859,7 +984,8 @@ button.rel-name:hover {
 }
 
 .abstract-origin {
-  font-size: 11px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
   margin-top: 6px;
 }
@@ -873,19 +999,22 @@ button.rel-name:hover {
 
 .empty-title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
   font-weight: 500;
   color: var(--text);
 }
 
 .empty-hint {
   margin: 4px 0 0;
-  font-size: 13px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
   color: var(--text-muted);
 }
 
 .hint {
-  font-size: 12px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
   color: var(--text-muted);
   padding: 10px 0;
 }
@@ -893,18 +1022,36 @@ button.rel-name:hover {
 .warn-note {
   margin-top: 8px;
   padding: 8px 0 8px 0;
-  font-size: 12px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
   color: var(--state-missing);
   border-top: 1px solid var(--line);
 }
 
-.link-ext {
-  color: var(--accent);
-  text-decoration: none;
-  font-size: 12px;
+/* 详情页外链所在的段落。原来是行内 style="margin:8px 0 0"，
+   移进样式表是为了让尺寸调整不漏掉这一处（行内样式不参与统一改动）。
+   段落下边距 8px，与简介正文保持节奏。 */
+.link-ext-row {
+  margin: 8px 0 0;
 }
 
+/* 详情页外链：不进档 2。它在 <p> 段落里，撑到 32px 会把段落行距从 1.4 顶到 2.2，
+   一段文字被打成两半。24px 是这条约束下的上限（档 1 的硬下限），
+   且它位于段落末尾独占一行，不受「inline 夹在句中」的干扰。
+   零横向 padding：文字宽度不受影响。 */
+.link-ext {
+  display: inline-block;
+  min-height: 24px;
+  line-height: 24px;
+  color: var(--accent);
+  text-decoration: none;
+  font-size: var(--fs-meta-tight);
+}
+
+/* 补 color：原来只加下划线不改色，与 .sub-workshop 不对齐。
+   两者是同一类动作（离开站点），hover 表达应当一致。 */
 .link-ext:hover {
+  color: var(--accent-hover);
   text-decoration: underline;
 }
 
@@ -927,7 +1074,8 @@ button.rel-name:hover {
   }
 
   .detail-title {
-    font-size: 20px;
+    font-size: var(--fs-num);
+    line-height: var(--lh-num);
   }
 
   .count-cell + .count-cell {
@@ -935,11 +1083,8 @@ button.rel-name:hover {
   }
 
   .count-num {
-    font-size: 16px;
-  }
-
-  .count-label {
-    font-size: 10px;
+    font-size: var(--fs-title);
+    line-height: var(--lh-title);
   }
 }
 
@@ -962,10 +1107,6 @@ button.rel-name:hover {
     border-left: 0;
     padding-left: 0;
     border-top: 1px solid var(--line);
-  }
-
-  .count-num {
-    font-size: 15px;
   }
 }
 
@@ -1008,7 +1149,8 @@ button.rel-name:hover {
 }
 
 .sub-count {
-  font-size: 12px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1018,8 +1160,66 @@ button.rel-name:hover {
   max-width: 1440px;
   margin: 0 auto;
   padding: 8px 16px 14px;
-  font-size: 12px;
-  line-height: 1.7;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--text-secondary);
+}
+
+/* 游戏维度：放在标签导航之前的独立一行。
+ * 为什么不是 <select>、也不是和标签导航混排：
+ *   · 两套标签是互不重叠的词汇表（Starbound 19 个来自工坊页面，
+ *     Unturned 4 个来自目录结构推断），混在一行排会出现「服装」「武器」「地图」「素材」并列，
+ *     用户分不清哪个属于哪个游戏；
+ *   · 3 个目标一屏可读，做成下拉会多一层「点开才知道有几项」的成本，
+ *     而且两个下拉（游戏 + 标签）叠在一起时，用户不知道自己看到的计数属于哪个游戏。
+ * 视觉上比标签导航轻一档：字号同档但用下划线做选择信号，不用背景块。
+ */
+.sub-game {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 12px 16px 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  /* 列距 4px 与标签导航一致：净距足够让 outline-offset: 2px 的焦点环不压邻项 */
+  gap: 4px;
+}
+
+.sub-game-item {
+  height: 32px;
+  padding: 0 10px 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-body-ui);
+  line-height: var(--lh-body-ui);
+  cursor: pointer;
+}
+
+.sub-game-item:hover {
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+/* 选中态与标签导航同构：文字色升到 --text + 2px 下划线。
+   不加字重——加粗会改变宽度导致折行重排（与标签导航踩过的坑同一个原因）。 */
+.sub-game-item.is-active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.sub-game-num {
+  margin-left: 4px;
+  font-size: var(--fs-meta-tight);
+  line-height: var(--lh-meta-tight);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sub-game-item.is-active .sub-game-num {
   color: var(--text-secondary);
 }
 
@@ -1031,34 +1231,56 @@ button.rel-name:hover {
   padding: 10px 16px 8px;
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 0;
+  /* 行距 2 → 8：这是误点的主要修复。原两行 26px 目标只隔 2px，点第一行底部
+     会落到第二行第一项；8px 让上下两行热区之间有可感知的分隔。
+     列距 0 → 4：相邻净距从 16px（两个各 8px 的 padding 相加）到 24px，
+     同时解决焦点环压邻项——全局 outline-offset: 2px 需要至少 4px 空隙。
+     align-items 由 baseline 改 center：height 固定后 baseline 在跨行时
+     会让两行文字基线互相拉扯。 */
+  align-items: center;
+  gap: 8px 4px;
 }
 
 .sub-nav-item {
-  height: 26px;
-  padding: 0 8px;
+  /* 档 2：26 → 32、横向 8 → 10。这一屏有 21–25 个连续目标，给到 36 会把
+     两行撑成三行，所以停在 32。 */
+  height: 32px;
+  /* 横向 8 → 10；底部留 2px 是为了让 2px 下划线与文字有净距（宽度零变化）。 */
+  padding: 0 10px 2px;
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--fs-body-ui);
+  line-height: var(--lh-body-ui);
   cursor: pointer;
 }
 
+/* 纯文字目标：hover 只改文字色 + 下划线，不加背景。
+   下划线是这个 hover 反馈的必需品：13px 文字从 muted 到 secondary 的色差
+   在两套主题里都近乎看不见，用户读不出「有反应」。 */
 .sub-nav-item:hover {
   color: var(--text-secondary);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
 }
 
+/* 选中态：文字色升到 --text + 2px 下划线，两者都是原有信号，保留。
+   **删掉 font-weight: 500**：字重加粗会让该项实测宽度增加 2–4px，
+   点选一个靠后位置的类目时行末项会被挤到下一行，整行重排。
+   下划线是形状信号（灰度打印、色觉障碍、深色主题下都可见），
+   而 500 与 400 在 14px 中文上的差异只有一档笔画粗细，在 32px 高的项里看不出来。
+   padding-bottom 从 0 到 2px 让下划线与文字有净距，宽度零变化。 */
 .sub-nav-item.is-active {
   color: var(--text);
   border-bottom-color: var(--accent);
-  font-weight: 500;
 }
 
 .sub-nav-num {
   margin-left: 4px;
-  font-size: 12px;
+  font-size: var(--fs-meta-tight);
+  line-height: var(--lh-meta-tight);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -1069,7 +1291,8 @@ button.rel-name:hover {
 
 .sub-nav-hint {
   padding: 4px 8px;
-  font-size: 12px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
 }
 
@@ -1107,20 +1330,23 @@ button.rel-name:hover {
 }
 
 .sub-group-name {
-  font-size: 14px;
+  font-size: var(--fs-body-ui);
+  line-height: var(--lh-body-ui);
   font-weight: 500;
   color: var(--text);
 }
 
 .sub-group-num {
-  font-size: 12px;
+  font-size: var(--fs-meta-tight);
+  line-height: var(--lh-meta-tight);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .sub-group-caret {
   margin-left: auto;
-  font-size: 12px;
+  font-size: var(--fs-meta-tight);
+  line-height: var(--lh-meta-tight);
   color: var(--text-muted);
 }
 
@@ -1131,7 +1357,8 @@ button.rel-name:hover {
 
 .sub-group-hint {
   margin: 0 0 6px;
-  font-size: 12px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
 }
 
@@ -1175,7 +1402,8 @@ button.rel-name:hover {
 }
 
 .sub-media-none {
-  font-size: 11px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
 }
 
@@ -1196,11 +1424,23 @@ button.rel-name:hover {
   min-width: 0;
 }
 
+/* 只有中文名、没有原文副行的卡片：名称按钮内只有一个 20px 线盒，热区就是 20px。
+   实测 32 张卡里 2 张落在这个形态（「羽族中文 Avali in zh.」「土星人汉化补丁」），
+   其余因为还挂了一行 .sub-name-orig 有 41px。
+   补法只用允许的两个属性：min-height 撑到 24、padding 2px 让 20px 文字居中，
+   再用等量负 margin 把多出的 4px 从流里收回——文字基线位置与改动前完全一致，卡片高度不变。
+   不用 height：中文名下仍可能换行，写死高度会让文字溢出热区。 */
+.sub-name-btn.is-short {
+  min-height: 24px;
+  padding: 2px 0;
+  margin: -2px 0;
+}
+
 .sub-name {
   display: block;
-  font-size: 13px;
+  font-size: var(--fs-body-ui);
   font-weight: 500;
-  line-height: 1.4;
+  line-height: var(--lh-body-ui);
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -1208,8 +1448,8 @@ button.rel-name:hover {
 .sub-name-orig {
   display: block;
   margin-top: 1px;
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
@@ -1227,7 +1467,7 @@ button.rel-name:hover {
 }
 
 .sub-tag {
-  font-size: 13px;
+  font-size: var(--fs-body);
   line-height: 18px;
   padding: 3px 8px;
   border: 1px solid var(--line-control);
@@ -1239,18 +1479,26 @@ button.rel-name:hover {
 }
 
 /* 超出用带真实数字的文字入口：能核对有没有漏看，省略号不能。 */
+/* 标签溢出入口：「其余 N 个」原来是 24px 高但零横向 padding（擦线过、宽可 <24）。
+   档 1 的横向补到 6px，宽度达 24px 以上。
+   高度不升到 32：它在标签行里，32px 会比同排 26px 的签高出近一半，标签行失衡。 */
 .sub-tag-more {
-  font-size: 12px;
-  line-height: 18px;
-  padding: 3px 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 3px 6px;
   border: 0;
   background: none;
   color: var(--text-muted);
+  font-size: var(--fs-meta-tight);
+  line-height: var(--lh-meta-tight);
   cursor: pointer;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
 }
 
 .sub-tag-more:hover {
-  color: var(--accent);
+  color: var(--accent-hover);
   text-decoration: underline;
 }
 
@@ -1260,8 +1508,8 @@ button.rel-name:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: var(--fs-meta-tight);
+  line-height: var(--lh-meta-tight);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -1280,10 +1528,25 @@ button.rel-name:hover {
   justify-content: flex-end;
 }
 
+/* 工坊外链：全站出现频次最高的可点目标（99 次），原来是 19.2px 高、零横 padding，
+   鼠标要瞄、触屏点不到。撑到档 2 的 32px。
+   **不加边框、不加底色、不加圆角**：一旦加边框它就从「文字链接」变成「按钮」，
+   99 张卡上各出现一个小按钮，正好撞上「太多胶囊型按钮」的禁令。
+   **不加负 margin**：.sub-foot 在 grid 单元格 .sub-body 内，
+   负 margin 会把热区推出单元格、探进 14px 的列间空隙，与右侧卡片的可点区相撞。
+   文字距右边缘内缩 8px 的视觉位移可接受。
+   下划线的粗细与偏移显式给定：hover 出现/消失时不让文字行被顶动。 */
 .sub-workshop {
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: var(--fs-meta-tight);
+  line-height: var(--lh-meta-tight);
   color: var(--accent);
   text-decoration: none;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
 }
 
 .sub-workshop:hover {
@@ -1292,24 +1555,32 @@ button.rel-name:hover {
 }
 
 /* 组内其余：带数字的展开入口，不做「加载更多」这种无信息按钮。 */
+/* 分组展开：原高 32.8px 但零横 padding。撑到档 2。
+   允许负 margin：它在 .sub-group 的普通流里，不在 grid 单元格内，
+   负 margin 不会与其他热区相撞，文字左边缘仍与正文对齐。 */
 .sub-more {
-  margin: 0 0 16px;
-  padding: 6px 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  margin: 0 0 16px -8px;
+  padding: 6px 8px;
   border: 0;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-body-ui);
+  line-height: var(--lh-body-ui);
   cursor: pointer;
 }
 
 .sub-more:hover {
-  color: var(--accent);
+  color: var(--accent-hover);
   text-decoration: underline;
 }
 
 .sub-empty {
   padding: 24px 0;
-  font-size: 13px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
   color: var(--text-muted);
 }
 
@@ -1361,4 +1632,63 @@ button.rel-name:hover {
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* ---------------------------------------------------------------- 触屏覆盖层
+ *
+ * 机制区分（这是本节最容易做错的地方）：**44px 的触发条件是输入方式，不是视口宽度。**
+ * 拉窄桌面窗口仍然是鼠标，「<720px 就上 44px」在桌面窄窗口下没有收益、只有布局代价。
+ * 用 any-pointer: coarse 而不是 pointer: coarse：前者在混合输入设备
+ * （触控板 + 触屏）上也命中，宁可多给热区。
+ *
+ * 三个例外各自的理由：
+ *   .sub-tag-more  在标签行里，44px 会让它比同排 26px 的签高出近一倍，32px 已足够
+ *   .rel-row-btn   天然 48px，高于 44，不动
+ *   .link-ext      在正文段落里，任何加高都会把段落行距顶开
+ */
+@media (any-pointer: coarse) {
+  .view-btn,
+  .btn,
+  .btn-sm,
+  .btn-icon,
+  .filter-btn,
+  .sub-nav-item,
+  .sub-game-item,
+  .sub-workshop,
+  .sub-more,
+  .detail-back {
+    min-height: 44px;
+  }
+
+  .btn,
+  .btn-sm,
+  .input,
+  .input-search,
+  .view-btn,
+  .filter-btn,
+  .sub-nav-item,
+  .sub-game-item {
+    height: 44px;
+  }
+
+  .btn-icon {
+    width: 44px;
+    height: 44px;
+  }
+
+  .sub-workshop {
+    padding: 0 10px;
+  }
+
+  /* 例外一：标签行内的入口停在 32px */
+  .sub-tag-more {
+    min-height: 32px;
+    padding: 6px 8px;
+  }
+
+  /* 例外三：段落内的外链停在 24px 行高 */
+  .link-ext {
+    min-height: 24px;
+    line-height: 24px;
+  }
 }

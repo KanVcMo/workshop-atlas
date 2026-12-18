@@ -23,6 +23,11 @@
     translating: false,
     view: "subscribe",
     subSearch: "",
+    // 游戏维度：「all」是全部游戏，其余为 atlas.games[].id。
+    // 这一层在标签导航之前，因为它决定「有哪些标签」——两套标签是互不重叠的词汇表，
+    // 把 23 个类目混在一行里排，用户会看到「服装」「武器」「地图」「素材」并列，
+    // 分不清哪个属于哪个游戏。
+    subGame: "all",
     subGroup: "all",
     subOpen: {},
     subTagsOpen: {},
@@ -46,6 +51,7 @@
     subSearch: document.getElementById("sub-search"),
     subCount: document.getElementById("sub-count"),
     subScope: document.getElementById("sub-scope-text"),
+    subGame: document.getElementById("sub-game"),
     subNav: document.getElementById("sub-nav"),
     subGroups: document.getElementById("sub-groups"),
     layout: document.getElementById("layout"),
@@ -53,7 +59,13 @@
     viewDetail: document.getElementById("view-detail"),
   };
 
-  // 19 类工坊标签的中文对照。
+  // 工坊标签的中文对照。两套来源互不重叠，**这张表只负责显示名，不负责「有哪些标签」**：
+  //   · Starbound 的 19 个标签来自工坊页面的 workshopTags HTML 区块（上游给什么就是什么）
+  //   · Unturned 的 4 个标签是扫描器按目录结构推断的（Map / Asset / Spawns / Localization），
+  //     暂存区没有工坊页面可抓、Config.json 也没有 Tag 字段
+  // 所以分组来源必须是「数据里实际出现的标签并集」，否则新接入一个游戏时，
+  // 那一批模组会因为标签不在本表里而既进不了任何组、也进不了「未标注标签」组（它们是有标签的），
+  // 结果只能靠搜索找到——这是比「字小一号」严重一个量级的问题。
   // 实测中文签平均只有英文的 45% 宽：Musical Instruments and Songs 要 206px，
   // 译成「乐器乐曲」只要 70px。这是「标签大一点」不靠放大字号的真实解法。
   var TAG_CN = {
@@ -76,6 +88,11 @@
     Ships: "飞船",
     Quests: "任务",
     "Musical Instruments and Songs": "乐器乐曲",
+    // Unturned 的结构推断标签
+    Map: "地图",
+    Asset: "素材",
+    Spawns: "刷怪点",
+    Localization: "本地化",
   };
 
   // 名称疑似汉化。判据只是名称关键词，不是工坊字段，措辞上必须留余地。
@@ -265,7 +282,7 @@
           meta =
             '<span class="mod-meta">' +
             esc(m.author || "未知作者") +
-            '<span style="opacity:.5">|</span>' +
+            '<span class="mod-meta-sep" aria-hidden="true">|</span>' +
             bits.join(" ") +
             "</span>";
         }
@@ -298,19 +315,48 @@
     return mod.tags || [];
   }
 
-  // 20 组：19 个标签类目 + 未标注。
+  // 分组来源 = 数据里实际出现的全部标签并集，不是 Object.keys(TAG_CN)。
+  // 这是 E2 的根治：TAG_CN 只负责显示名，标签「有没有、有几个」由数据决定。
+  // 依赖 Object.keys(TAG_CN) 的后果实测过：接入 Unturned 后新增的 4 个标签不在表里，
+  // 12 个模组既进不了任何组（组键来自表的键），也进不了 __none（它只收 ts.length === 0），
+  // 112 个模组里有 12 个在订阅视图完全不可见，只能靠搜索找到。
+  // 排序：先在 TAG_CN 里声明过的标签按声明顺序（那是手工排的阅读顺序），
+  // 表外标签按模组数降序追加。组数与原写法完全一致，只有排列先后不同。
+  function subGroupKeys(mods) {
+    var seen = {};
+    var counts = {};
+    mods.forEach(function (m) {
+      subTags(m).forEach(function (t) {
+        seen[t] = true;
+        counts[t] = (counts[t] || 0) + 1;
+      });
+    });
+    var declared = Object.keys(TAG_CN).filter(function (t) {
+      return seen[t];
+    });
+    var undeclared = Object.keys(seen)
+      .filter(function (t) {
+        return !Object.prototype.hasOwnProperty.call(TAG_CN, t);
+      })
+      .sort(function (a, b) {
+        return counts[b] - counts[a];
+      });
+    return declared.concat(undeclared);
+  }
+
   // 实测平均每个模组 2.5 个标签、最多 14 个，单归属会整类消失
   // （Dungeons 10 / Furniture 13 / Planets 5 / Ships 5 / Food 6 / Cheats 7 / Quests 2 都被别的标签盖住）。
   // 「按标签类别排布」的真实语义就是一个模组可以在多个类别下出现，这和工坊本身一致。
   function buildSubGroups() {
-    var order = Object.keys(TAG_CN);
+    var mods = scopedMods();
+    var order = subGroupKeys(mods);
     var buckets = {};
     order.forEach(function (t) {
       buckets[t] = [];
     });
     buckets.__none = [];
 
-    state.mods.forEach(function (m) {
+    mods.forEach(function (m) {
       var ts = subTags(m);
       if (!ts.length) {
         buckets.__none.push(m);
@@ -338,6 +384,29 @@
       groups.push({ key: "__none", label: "未标注标签", mods: buckets.__none, isNone: true });
     }
     return groups;
+  }
+
+  // 工坊体系的两个来源。区别只在「文件在哪」，不在「能不能去工坊看」：
+  //   steam_workshop    已落地到 steamapps/workshop/content/<appid>/<fileid>
+  //   workshop_staging  已订阅、文件在 steamapps/workshop/downloads/<appid>/<fileid>，尚未归入正式目录
+  // 两者都来自工坊、都有 sourceId、都能拼出工坊页面 URL。
+  // 判据一律用这张表，不再各处硬编码 === "steam_workshop"——那样每加一个来源
+  // 都要满文件找一遍判据，漏一处就会让一整批模组在某个视图里消失。
+  var WORKSHOP_SOURCE = { steam_workshop: true, workshop_staging: true };
+
+  function isWorkshopSource(mod) {
+    return !!WORKSHOP_SOURCE[mod && mod.source];
+  }
+
+  // 暂存区模组的措辞：明确「已下载、未归入正式目录」，不说「未安装」「缺失」「下载中」。
+  // 判据用 package.sizeBytes 而不是 downloadPresent 或 downloadProgress：
+  // 实测 12 个暂存区模组 downloadPresent 全为 true，但其中 865511600 是 0 文件空目录；
+  // 11 个 downloadProgress = 0 的模组在磁盘上却有 471MB / 1.9GB / 732MB 的完整内容
+  // （它们从没进过 Steam 的安装流水线，BytesDownloaded 从未被写回）。
+  // 所以进度与 downloadPresent 都不能用来分措辞，唯一可信的信号是实际体积。
+  function stagingEmptyTree(mod) {
+    var pkg = mod.package || {};
+    return !(Number(pkg.sizeBytes) > 0);
   }
 
   // 状态项。五类按优先级排，封顶 3 项。
@@ -373,7 +442,16 @@
       items.push({ k: "acc", text: "被 " + acc + " 个模组参照" });
     }
 
-    if (mod.source !== "steam_workshop") {
+    // 来源措辞。三分类必须分开写，不能合并成「本机」：
+    // 已落地与本机包是两件事，暂存区与已落地又是两件事。
+    // 曾经这里写 if (source !== "steam_workshop") → "本机 mods 目录"，
+    // 结果 12 个暂存区模组被标成「本机 mods 目录」，而它们的文件其实在 workshop/downloads 里。
+    if (mod.source === "workshop_staging") {
+      items.push({
+        k: "staging",
+        text: stagingEmptyTree(mod) ? "暂存区里只有空目录" : "已下载，未归入正式目录",
+      });
+    } else if (!isWorkshopSource(mod)) {
       items.push({ k: "local", text: "本机 mods 目录" });
     }
 
@@ -395,8 +473,11 @@
     return 4;
   }
 
+  // 工坊页面 URL：判据只看 sourceId，不看 source 的具体值。
+  // 暂存区模组（12 个）恰好是最需要跳去 Steam 处理的一批——它们已订阅但没归入正式目录。
+  // 不给链接等于把动作藏起来。local 那 1 个（星核汉化用字体）sourceId 为空，自动不渲染。
   function subWorkshopUrl(mod) {
-    if (mod.source !== "steam_workshop" || !mod.sourceId) return "";
+    if (!isWorkshopSource(mod) || !mod.sourceId) return "";
     return "https://steamcommunity.com/sharedfiles/filedetails/?id=" + encodeURIComponent(mod.sourceId);
   }
 
@@ -462,8 +543,12 @@
 
     var orig = mod.name || mod.internalName || "";
     var cn = (mod.titleCn || "").trim();
+    // 只有中文名一种写法时，名称按钮里只有一个 20px 线盒，热区就是 20px——低于 24px 门槛。
+    // 实测 32 张卡里 2 张如此（羽族中文 Avali / 土星人汉化补丁），其余因多一行原文副行有 41px。
+    // 用 is-short 给这形态补 min-height，负外边距把多出的高度从流里收回，视觉零位移。
+    var singleName = !cn || cn === orig.trim();
     var nameHtml;
-    if (!cn || cn === orig.trim()) {
+    if (singleName) {
       nameHtml = '<span class="sub-name">' + esc(orig) + "</span>";
     } else {
       nameHtml =
@@ -473,10 +558,13 @@
 
     // 工坊外链放文字堆最后一行右对齐：标题行右侧放不下（最长 94 字符），
     // 封面点击语义冲突（图是「看内容」，链是「离开站点」）。
+    // 可见的 ↗ 加一个 visually-hidden 的说明：屏幕阅读器用户点完页面不会变，
+    // 只有 ↗ 对读屏是无意义的字符，必须有可听的「在新标签页打开」。
     var linkHtml = url
       ? '<div class="sub-foot"><a class="sub-workshop" href="' +
         esc(url) +
-        '" target="_blank" rel="noopener">创意工坊 ↗</a></div>'
+        '" target="_blank" rel="noopener">创意工坊 <span aria-hidden="true">↗</span>' +
+        '<span class="visually-hidden">（在新标签页打开）</span></a></div>'
       : "";
 
     return (
@@ -487,7 +575,9 @@
       media +
       "</div>" +
       '<div class="sub-body">' +
-      '<button type="button" class="sub-name-btn" data-open="' +
+      '<button type="button" class="sub-name-btn' +
+      (singleName ? " is-short" : "") +
+      '" data-open="' +
       esc(mod.id) +
       '">' +
       nameHtml +
@@ -498,6 +588,64 @@
       "</div>" +
       "</article>"
     );
+  }
+
+  // 游戏维度：先在数据里把当前游戏的模组过滤出来，后面所有分组、计数都基于它。
+  // 为什么不做成 <select>：25 项导航 + 3 项游戏，两个下拉叠在一起时
+  // 用户不知道自己看到的计数是哪个游戏的；横排 3 个目标的信息量一屏可读，
+  // 且与 tags 导航形态一致（同为文字 + 下划线），靠位置区分层级而不是靠控件形态。
+  // 数量来源是 atlas.games（数据层已给出 id/label/modCount/requiredCount/softCount），
+  // 不写死在 HTML 里——加游戏时数据层改一处即可。
+  function gameList() {
+    var g = (state.atlas && state.atlas.games) || [];
+    return g.filter(function (x) {
+      return x && x.id;
+    });
+  }
+
+  // 当前游戏下的模组集合。所有订阅视图的计数、分组、卡片都从这里取。
+  function scopedMods() {
+    if (state.subGame === "all") return state.mods;
+    return state.mods.filter(function (m) {
+      return m.game === state.subGame;
+    });
+  }
+
+  function renderSubGame() {
+    var games = gameList();
+    // 只有一个游戏时不出这一层：单选项的分层等于装饰。
+    if (!el.subGame) return;
+    if (games.length < 2) {
+      el.subGame.innerHTML = "";
+      return;
+    }
+    var total = state.mods.length;
+    var items = [
+      '<button type="button" class="sub-game-item' +
+        (state.subGame === "all" ? " is-active" : "") +
+        '" data-gm="all"' +
+        (state.subGame === "all" ? ' aria-current="true"' : "") +
+        ">全部游戏 <span class=\"sub-game-num\">" +
+        fmtNum(total) +
+        "</span></button>",
+    ];
+    games.forEach(function (g) {
+      var n = g.modCount || 0;
+      items.push(
+        '<button type="button" class="sub-game-item' +
+          (state.subGame === g.id ? " is-active" : "") +
+          '" data-gm="' +
+          esc(g.id) +
+          '"' +
+          (state.subGame === g.id ? ' aria-current="true"' : "") +
+          ">" +
+          esc(g.label || g.id) +
+          ' <span class="sub-game-num">' +
+          fmtNum(n) +
+          "</span></button>"
+      );
+    });
+    el.subGame.innerHTML = items.join("");
   }
 
   function renderSubNav(groups, total) {
@@ -529,9 +677,12 @@
   // 出边非空 39、入边非空 19、交集 10 → 合计 48，两侧皆无 52。
   // 不能写成「没有依赖」：mentionsDepsInText 有 34 个模组，那句话会让 34 个变成错信息。
   function subScopeText() {
-    var mods = state.mods;
+    // 口径句跟随当前游戏：选了 Unturned 时若仍说「112 个模组」，
+    // 下面导航却只有 3 个类目，两个数字对不上，读的人会以为是数据错了。
+    var mods = scopedMods();
     if (!mods.length) return "";
     var ws = 0;
+    var staging = 0;
     var local = 0;
     var refMiss = 0;
     var reqOk = 0;
@@ -540,7 +691,10 @@
     var neither = 0;
 
     mods.forEach(function (m) {
-      if (m.source === "steam_workshop") ws += 1;
+      // 三分类，不合并。原来只分两类的后果：12 个暂存区模组被算进「本机 mods 目录」，
+      // 而它们的文件在 workshop/downloads 里，这句话是错的。
+      if (m.source === "workshop_staging") staging += 1;
+      else if (isWorkshopSource(m)) ws += 1;
       else local += 1;
 
       var outs = (m.requires || [])
@@ -582,7 +736,9 @@
 
     return (
       ws +
-      " 个来自工坊订阅，" +
+      " 个已归入正式工坊目录，" +
+      staging +
+      " 个已订阅、文件在暂存区待归入，" +
       local +
       " 个来自本机 mods 目录。" +
       refMiss +
@@ -599,18 +755,22 @@
   }
 
   function renderSub() {
+    var scoped = scopedMods();
     var groups = buildSubGroups();
     var q = state.subSearch.trim().toLowerCase();
 
     el.subScope.textContent = subScopeText();
+    renderSubGame();
 
     if (q) {
       // 搜索非空即取消分组，变单列表：几个命中散进 20 段里没法用。
-      var hits = state.mods.filter(function (m) {
+      // 搜索范围跟随当前游戏：选了 Unturned 就只在 12 个里搜，
+      // 否则「全部游戏」下的命中数会和导航计数对不上。
+      var hits = scoped.filter(function (m) {
         return matchesSearch(m, q);
       });
       el.subCount.textContent =
-        "命中 " + fmtNum(hits.length) + " / " + fmtNum(state.mods.length) + " 个模组";
+        "命中 " + fmtNum(hits.length) + " / " + fmtNum(scoped.length) + " 个模组";
       el.subNav.innerHTML =
         '<span class="sub-nav-hint">搜索时不分标签类别，直接列全部命中</span>';
       el.subGroups.innerHTML =
@@ -625,14 +785,23 @@
       return;
     }
 
+    // 口径句里的类目数用 groups.length，它现在由数据决定。
+    // 但 groups.length 含「未标注标签」组，而它不是一个标签类目，所以分开算：
+    // 23 个真实标签类目 + 1 个未标注组 = 24 个组。
+    // 原来的写法写 groups.length，而 groups.length 恒为 19（因为组来源是 TAG_CN 的键），
+    // 与数据里实际的 23 个类目不符，这句话是错的。
+    var tagCatCount = groups.filter(function (g) {
+      return !g.isNone;
+    }).length;
     el.subCount.textContent =
       "共 " +
-      fmtNum(state.mods.length) +
+      fmtNum(scoped.length) +
       " 个模组，" +
-      groups.length +
-      " 个标签类目";
+      tagCatCount +
+      " 个标签类目" +
+      (groups.length > tagCatCount ? "，另 " + (groups.length - tagCatCount) + " 组未标注" : "");
 
-    renderSubNav(groups, state.mods.length);
+    renderSubNav(groups, scoped.length);
 
     var visible = state.subGroup === "all"
       ? groups
@@ -643,8 +812,17 @@
     // 每次重绘前清空去重台账，否则第二轮会认为全都看过了。
     state.subSeen = {};
 
+    // 默认展开阈值不能写死 15。
+    // 15 是从 Starbound 那 100 个模组的分布标出来的：那批数据 19 个类目里有 6 个 ≥15。
+    // Unturned 只有 12 个模组、四个类目是 12/8/8/1，一个都够不到 15——
+    // 实测切到 Unturned 后四个组全部折叠，整屏 0 张卡，用户以为「这个游戏没内容」。
+    // 改成随当前游戏的模组总量缩放，并以一行宽度为下限：
+    //   总量 ≥30（Starbound 100 / 全部 112）→ 仍是 15，原有分布与首屏表现一字不变
+    //   总量 12（Unturned）→ 阈值 6，12/8/8 三个组展开，1 个的组仍折叠（它自己那行只放 1 张，不值得占一行）
+    var openThreshold = Math.min(15, Math.max(subColumns(), Math.ceil(scoped.length / 2)));
+
     var html = visible.map(function (g) {
-      // 折叠策略按组大小自动决定，不需要用户设置：≥15 默认展开一行，<15 只显示组头。
+      // 折叠策略按组大小自动决定，不需要用户设置：够阈值默认展开一行，不够只显示组头。
       // 一行 = 4 张（宽屏）。取一行而不是两行是实测结论：两行（8 张）会让首屏
       // 出现 71 张卡、6.6 屏，且跨组重复 20 张（28%）——同屏看到同一模组两次，
       // 比看不到更让人怀疑数据。一行 4 张时首屏 4 组 × 4 张，重复降到 6 张。
@@ -653,7 +831,7 @@
           ? true
           : state.subOpen[g.key] !== undefined
           ? state.subOpen[g.key]
-          : g.mods.length >= 15;
+          : g.mods.length >= openThreshold;
 
       // 同屏去重：多归属下同一模组会出现在多个组里（实测 100 个模组膨胀成 265 条）。
       // 「全部」视图里前面组已经展示过的，后面的组默认不再重复展示，
@@ -755,6 +933,12 @@
     return "dot-required";
   }
 
+  // 关系行：整行作为一个可点目标。
+  // 原实现里只有「名称」是 <button class="rel-name">（20.8px 高、padding 0），
+  // 鼠标要瞄、触屏点不到（WCAG 2.5.8 的 24px 都不够），而整行 48px 的热区是现成的。
+  // 行内只有「名称 + 证据字段 + 状态词」三样东西，全部描述同一个目标，
+  // 没有第二个交互目标，所以把整行做成按钮不会产生嵌套交互或动作冲突。
+  // 可点的才包成 <button>；不可点（目标不在本库）保持 <li> 里的静态结构。
   function relRow(item, opts) {
     opts = opts || {};
     var name = item.targetTitle || item.ref || item.name || item.id;
@@ -763,33 +947,38 @@
     var status = item.status || "";
     var stateTxt = stateLabel(status);
 
-    var nameHtml;
-    if (opts.clickable !== false && targetId && state.byId[targetId]) {
-      nameHtml =
-        '<button type="button" class="rel-name" data-goto="' +
-        esc(targetId) +
-        '">' +
-        esc(name) +
-        "</button>";
-    } else {
-      nameHtml = '<span class="rel-name rel-name-static">' + esc(name) + "</span>";
-    }
+    var clickable = opts.clickable !== false && targetId && state.byId[targetId];
+    // 可点的名称用强调色（它是动作），不可点的保持次级色（它是信息）。
+    var nameHtml =
+      '<span class="rel-name ' + (clickable ? "rel-name-link" : "rel-name-static") + '">' +
+      esc(name) +
+      "</span>";
 
-    return (
-      '<li class="rel-row">' +
-      '<div class="rel-main">' +
+    var inner =
+      '<span class="rel-main">' +
       nameHtml +
       (evidence ? '<span class="rel-evidence">' + evidence + "</span>" : "") +
-      "</div>" +
+      "</span>" +
       (stateTxt
         ? '<span class="rel-state"><span class="dot ' +
           stateDotClass(status) +
           '"></span>' +
           esc(stateTxt) +
           "</span>"
-        : "") +
-      "</li>"
-    );
+        : "");
+
+    if (clickable) {
+      return (
+        '<li class="rel-row">' +
+        '<button type="button" class="rel-row-btn" data-goto="' +
+        esc(targetId) +
+        '">' +
+        inner +
+        "</button>" +
+        "</li>"
+      );
+    }
+    return '<li class="rel-row"><div class="rel-row-inner">' + inner + "</div></li>";
   }
 
   // 扇出保护：实测 Race Traits 有 236 条加载顺序声明，全铺开会把「必需依赖」淹掉。
@@ -890,13 +1079,18 @@
       originNote = '<p class="abstract-origin">原文为外文，可直接翻译</p>';
     }
 
+    // 详情页外链。判据与 subWorkshopUrl() 一致（只看是否工坊体系 + 有 sourceId），
+    // 所以 111 个（99 已落地 + 12 暂存区）都有链接；local 那 1 个 sourceId 为空，自动不渲染。
+    // 暂存区模组尤其需要这条：它们是唯一需要跳去 Steam 处理「已订阅但没归入正式目录」的一批。
+    // 行内 style 移入样式表（.link-ext 所在的 <p> 改用 .link-ext-row 类）：
+    // 行内样式会让统一改尺寸时漏掉这一处。
+    var url = subWorkshopUrl(mod);
     var wsLink = "";
-    if (mod.source === "steam_workshop" && mod.sourceId && mod.appId) {
+    if (url) {
       wsLink =
-        '<p style="margin:8px 0 0"><a class="link-ext" target="_blank" rel="noopener" href="' +
-        "https://steamcommunity.com/sharedfiles/filedetails/?id=" +
-        esc(mod.sourceId) +
-        '">在创意工坊查看</a></p>';
+        '<p class="link-ext-row"><a class="link-ext" target="_blank" rel="noopener" href="' +
+        esc(url) +
+        '">在创意工坊查看<span class="visually-hidden">（在新标签页打开）</span></a></p>';
     }
 
     return (
@@ -999,15 +1193,21 @@
     //   · 折线绕到中轴再竖直汇入 —— 竖脊上叠出十几段重合线，看不出谁连谁；
     //   · 中心标签放在行中间 —— 17 行是奇数，中心必与某一行重合，标签压住节点。
     // 最终：标签提到顶部作表头，边纯水平，零交叉、零遮挡。
-    var ROW_H = 26;
-    var HEAD_H = 26;
-    var PAD = 8;
+    // 几何常量：字号 11 → 13（节点标签）、12 → 14（中心表头）后必须同步抬高，
+    // 否则文字压框、行间挤。四个值一起动，漏一个就会溢出。
+    //   nodeH 20 → 24  节点框高，24px 同时让节点可点高度达 WCAG 2.5.8 的 24px
+    //   ROW_H 26 → 30  行距，要留出 nodeH 的 24 + 上下 6 的呼吸
+    //   HEAD_H 26 → 30 表头区，要装下 14px/600 的中心名
+    //   PAD 8 → 10     画布上下留白
+    var ROW_H = 30;
+    var HEAD_H = 30;
+    var PAD = 10;
     var rows = Math.max(outN, inN, 1);
     var H = HEAD_H + rows * ROW_H + PAD * 2;
     var W = 660;
 
     var nodeW = 224;
-    var nodeH = 20;
+    var nodeH = 24;
     var leftX = 70;
     var rightX = W - 70 - nodeW;
     var spineX = W / 2;
@@ -1062,8 +1262,9 @@
         );
 
         var raw = entry.item.targetTitle || entry.item.ref || entry.item.name || entry.item.id || "";
-        // 传满宽，fitLabel 内部已留 4px 内边距；再额外扣会把装得下的名字也截掉
-        var label = fitLabel(raw, nodeW, 11);
+        // 传满宽，fitLabel 内部已留 4px 内边距；再额外扣会把装得下的名字也截掉。
+        // 字号必须与 CSS 的 .g-text 一致（13px），否则截断算出的字数比实际能放下的少。
+        var label = fitLabel(raw, nodeW, 13);
 
         parts.push(
           '<g class="g-node">' +
@@ -1072,7 +1273,7 @@
               '" rx="3" class="g-box g-box-link" data-goto="' + esc(entry.item.targetId) + '" />'
             : '<rect x="' + x + '" y="' + y + '" width="' + nodeW + '" height="' + nodeH +
               '" rx="3" class="g-box" />') +
-          '<text x="' + (x + nodeW / 2) + '" y="' + (y + 14) + '" class="g-text" text-anchor="middle">' +
+          '<text x="' + (x + nodeW / 2) + '" y="' + (y + 17) + '" class="g-text" text-anchor="middle">' +
           esc(label) + "</text>" +
           "</g>"
         );
@@ -1082,13 +1283,17 @@
     sideNodes(g.out, "left", leftTop);
     sideNodes(g.in, "right", rightTop);
 
-    // 中心标题作表头：位于顶部，永远不会压到节点
-    var centerName = fitLabel(mod.titleCn || mod.name || mod.internalName || "", 160, 12);
+    // 中心标题作表头：位于顶部，永远不会压到节点。字号须与 .g-head-center 的 14px 一致。
+    var centerName = fitLabel(mod.titleCn || mod.name || mod.internalName || "", 160, 14);
 
     var head =
       '<text x="' + leftX + '" y="' + (PAD + 12) + '" class="g-side" text-anchor="start">它依赖（' + outN + "）</text>" +
       '<text x="' + (rightX + nodeW) + '" y="' + (PAD + 12) + '" class="g-side" text-anchor="end">依赖它（' + inN + "）</text>" +
-      '<text x="' + spineX + '" y="' + (PAD + 12) + '" class="g-side g-head-center" text-anchor="middle">' +
+      // 中心表头只用 .g-head-center，不再叠 .g-side：两个类同时挂上时
+      // .g-side 在样式表里位置更靠后，会把 .g-head-center 的 font-size / fill
+      // 一起盖掉（实际渲染成 12px/muted 而不是 14px/text）。
+      // 语义上 .g-side 是「两侧列标题」，中心名不是其中之一。
+      '<text x="' + spineX + '" y="' + (PAD + 12) + '" class="g-head-center" text-anchor="middle">' +
       esc(centerName) + "</text>";
 
     return (
@@ -1301,6 +1506,23 @@
 
     // 订阅视图采用事件委托：分组、展开标签、展开整组、打开详情都在这里收。
     el.subRoot.addEventListener("click", function (e) {
+      // 游戏维度在最前：它决定后面有哪些标签类目，所以点它必须先重置标签选择。
+      // 不重置的后果：在 Starbound 选了「武器」，切到 Unturned 后 subGroup 仍是「武器」，
+      // 而 Unturned 没有这个标签，渲染出来是空列表——用户会以为「Unturned 没有武器」。
+      var gameItem = e.target.closest("[data-gm]");
+      if (gameItem) {
+        var gm = gameItem.getAttribute("data-gm");
+        if (gm !== state.subGame) {
+          state.subGame = gm;
+          state.subGroup = "all";
+          state.subOpen = {};
+          state.subExpand = {};
+          state.subTagsOpen = {};
+        }
+        renderSub();
+        return;
+      }
+
       var navItem = e.target.closest("[data-g]");
       if (navItem) {
         state.subGroup = navItem.getAttribute("data-g");
