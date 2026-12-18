@@ -27,3 +27,7 @@ workshop-atlas/
 PLAN.md
 PLAN-V2.md
 PLAN-V3.md
+
+# worker 测量用的临时页面（__m*.html 等），不入库
+__m*.html
+_serve_tmp.py
