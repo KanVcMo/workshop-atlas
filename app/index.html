@@ -58,7 +58,17 @@
               />
               <span class="sub-count" id="sub-count">—</span>
             </div>
-            <p class="sub-scope-text" id="sub-scope-text"></p>
+            <p class="sub-scope-text">
+              <span id="sub-scope-text"></span>
+              <button
+                type="button"
+                class="sub-scope-more"
+                id="sub-scope-more"
+                aria-expanded="false"
+                aria-controls="sub-scope-full"
+              >统计口径</button>
+            </p>
+            <p class="sub-scope-full" id="sub-scope-full" hidden></p>
           </div>
           <nav class="sub-game" id="sub-game" aria-label="按游戏筛选"></nav>
           <nav class="sub-nav" id="sub-nav" aria-label="按标签分类"></nav>

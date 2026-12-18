@@ -1159,9 +1159,43 @@ input {
 .sub-scope-text {
   max-width: 1440px;
   margin: 0 auto;
-  padding: 8px 16px 14px;
-  font-size: var(--fs-body);
-  line-height: var(--lh-body);
+  padding: 6px 16px 10px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--text-secondary);
+  /* 摘要与入口必须同一行：入口换行会多出 20px，压缩就白做了。 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 统计口径入口：文字链接，无边框无底色。
+   它旁边就是一行事实摘要，做成按钮会与「不要太多胶囊型按钮」冲突。 */
+.sub-scope-more {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+
+.sub-scope-more:hover {
+  color: var(--accent);
+}
+
+/* 展开后的全文：与摘要同字号，但允许换行。 */
+.sub-scope-full {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0 16px 12px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--text-secondary);
 }
 

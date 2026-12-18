@@ -32,6 +32,7 @@
     subOpen: {},
     subTagsOpen: {},
     subExpand: {},
+    scopeOpen: false,
     // 「全部」视图的同屏去重台账：按渲染顺序累计已展示的模组。
     // 每次重绘前必须清空，否则第二次渲染会一张都不显示。
     subSeen: {},
@@ -51,6 +52,8 @@
     subSearch: document.getElementById("sub-search"),
     subCount: document.getElementById("sub-count"),
     subScope: document.getElementById("sub-scope-text"),
+    subScopeMore: document.getElementById("sub-scope-more"),
+    subScopeFull: document.getElementById("sub-scope-full"),
     subGame: document.getElementById("sub-game"),
     subNav: document.getElementById("sub-nav"),
     subGroups: document.getElementById("sub-groups"),
@@ -676,11 +679,56 @@
   // 顶部口径句：每个数字都能复算，且必须保留最后一句。
   // 出边非空 39、入边非空 19、交集 10 → 合计 48，两侧皆无 52。
   // 不能写成「没有依赖」：mentionsDepsInText 有 34 个模组，那句话会让 34 个变成错信息。
+  // 首屏口径句：一行，零项省略。
+  // 原文是 5 句话、3 行 66px，比整个游戏切换层还高，却每屏都占着——
+  // 用户明确要求过不要废话备注，虽然这些不是废话，但常驻 5 句观感接近。
+  // 现在压到一行摘要，全文收进「统计口径」入口，想看的人点开仍有完整依据。
+  // 取舍：只保留「有多少、来自哪里」与两个异常信号（未找到的引用、必需依赖）。
+  // 「顺序参照全部已找到」「被参照」这类正向项省掉——它们几乎恒为全量，
+  // 写在首屏不提供判断价值；完整数字在展开后与详情页都有。
   function subScopeText() {
+    var d = scopeCounts();
+    if (!d.total) return "";
+    var parts = [];
+    if (d.ws) parts.push(d.ws + " 已归入");
+    if (d.staging) parts.push(d.staging + " 待归入");
+    if (d.local) parts.push(d.local + " 本机");
+    var tail = [];
+    if (d.refMiss) tail.push(d.refMiss + " 个有未找到的引用");
+    if (d.reqOk) tail.push(d.reqOk + " 个有必需依赖");
+    var head = parts.join(" · ");
+    if (!tail.length) return head;
+    return (head ? head + "，" : "") + tail.join("，");
+  }
+
+  // 统计口径全文。数字与首屏同源，只是把「0 项」也写出来并补上免责说明。
+  function subScopeFullText() {
+    var d = scopeCounts();
+    if (!d.total) return "";
+    return (
+      d.ws +
+      " 个已归入正式工坊目录，" +
+      d.staging +
+      " 个已订阅、文件在暂存区待归入，" +
+      d.local +
+      " 个来自本机 mods 目录。" +
+      d.refMiss +
+      " 个引用了本机未找到的模组，" +
+      d.reqOk +
+      " 个声明了必需依赖，" +
+      d.allResolved +
+      " 个的顺序参照全部在本机已找到，" +
+      d.acc +
+      " 个被其他模组参照。其余 " +
+      d.neither +
+      " 个在它们自身与「谁参照它」两个方向上都没有关系声明——这不表示它们没有依赖，只表示作者没把这些内容写进 metadata。"
+    );
+  }
+
+  function scopeCounts() {
     // 口径句跟随当前游戏：选了 Unturned 时若仍说「112 个模组」，
     // 下面导航却只有 3 个类目，两个数字对不上，读的人会以为是数据错了。
     var mods = scopedMods();
-    if (!mods.length) return "";
     var ws = 0;
     var staging = 0;
     var local = 0;
@@ -734,24 +782,17 @@
       if (!outs.length && !ins) neither += 1;
     });
 
-    return (
-      ws +
-      " 个已归入正式工坊目录，" +
-      staging +
-      " 个已订阅、文件在暂存区待归入，" +
-      local +
-      " 个来自本机 mods 目录。" +
-      refMiss +
-      " 个引用了本机未找到的模组，" +
-      reqOk +
-      " 个声明了必需依赖，" +
-      allResolved +
-      " 个的顺序参照全部在本机已找到，" +
-      acc +
-      " 个被其他模组参照。其余 " +
-      neither +
-      " 个在它们自身与「谁参照它」两个方向上都没有关系声明——这不表示它们没有依赖，只表示作者没把这些内容写进 metadata。"
-    );
+    return {
+      total: mods.length,
+      ws: ws,
+      staging: staging,
+      local: local,
+      refMiss: refMiss,
+      reqOk: reqOk,
+      allResolved: allResolved,
+      acc: acc,
+      neither: neither,
+    };
   }
 
   function renderSub() {
@@ -760,6 +801,14 @@
     var q = state.subSearch.trim().toLowerCase();
 
     el.subScope.textContent = subScopeText();
+    if (el.subScopeFull) {
+      el.subScopeFull.textContent = subScopeFullText();
+      el.subScopeFull.hidden = !state.scopeOpen;
+    }
+    if (el.subScopeMore) {
+      el.subScopeMore.setAttribute("aria-expanded", state.scopeOpen ? "true" : "false");
+      el.subScopeMore.textContent = state.scopeOpen ? "收起" : "统计口径";
+    }
     renderSubGame();
 
     if (q) {
@@ -1512,6 +1561,13 @@
 
     // 订阅视图采用事件委托：分组、展开标签、展开整组、打开详情都在这里收。
     el.subRoot.addEventListener("click", function (e) {
+      // 统计口径：默认收起，点开显示完整 5 句依据。
+      // 首屏只留一行摘要，是为了把高度让给卡片；想看依据的人一点就有。
+      if (e.target.closest("#sub-scope-more")) {
+        state.scopeOpen = !state.scopeOpen;
+        renderSub();
+        return;
+      }
       // 游戏维度在最前：它决定后面有哪些标签类目，所以点它必须先重置标签选择。
       // 不重置的后果：在 Starbound 选了「武器」，切到 Unturned 后 subGroup 仍是「武器」，
       // 而 Unturned 没有这个标签，渲染出来是空列表——用户会以为「Unturned 没有武器」。
