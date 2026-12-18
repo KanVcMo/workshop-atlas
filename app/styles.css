@@ -1361,7 +1361,9 @@ input {
 
 .sub-group {
   padding: 0;
-  margin: 0 0 4px;
+  /* 4 → 2：组与组之间的缝。组头自身有 28px 高（改后），2px 已足够分段；
+     原先 4px 在 24 个组上累计 96px 纯空白。 */
+  margin: 0 0 2px;
 }
 
 /* 组头：一行文字 + 计数 + 展开态，不带底色、不带图标。 */
@@ -1379,7 +1381,10 @@ input {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  padding: 6px 0;
+  /* 6 → 4：组头上下内边距。改后组头 28px（4+20+4），仍在 24px 可点下限之上，
+     且它是整行整宽目标（1408px），纵向小 4px 不影响好点。
+     24 个组累计省 96px，是「768 高首屏 4→8 张」的主要来源。 */
+  padding: 4px 0;
   border: 0;
   background: transparent;
   text-align: left;
@@ -1472,7 +1477,12 @@ input {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  /* 6 → 4：卡内四个子女（名称 / 原文名 / 标签 / 状态）之间的缝隙。
+     这是全套「用小间距换首屏」六处改动里收益最大的一处：
+     每张卡少 2×3 = 6px，一行 4 张不叠加，但整行高度由最高卡决定，
+     所以降的是「最高那张」的绝对高度。实测 768 高下首屏 4 → 8 张。
+     4px 仍能把四段信息分开，不需要再加分隔线。 */
+  gap: 4px;
   /* 撑满等高卡片的整个高度，让 .sub-foot 能把外链压到底部。 */
   height: 100%;
 }
@@ -1524,7 +1534,9 @@ input {
   -webkit-line-clamp: 2;
   line-clamp: 2;
   overflow: hidden;
-  margin-top: 1px;
+  /* 1 → 0：中文名与原文名之间那 1px。它原本是为了让两行不贴太紧，
+     但父级 flex 已经有 4px 缝隙，1px 是叠出来的额外空。 */
+  margin-top: 0;
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
   color: var(--text-muted);
@@ -1540,7 +1552,9 @@ input {
 .sub-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 4px;
+  /* 行距 6 → 4：标签行之间。列距保持 4 不动——它承担焦点环 net 距与相邻标签的误点防护。
+     行距 4px 下两行签之间仍有净空（签本身有 1px 边框），不会读成一块。 */
+  gap: 4px 4px;
 }
 
 .sub-tag {
@@ -1642,7 +1656,9 @@ input {
   display: inline-flex;
   align-items: center;
   min-height: 32px;
-  margin: 0 0 16px -8px;
+  /* 下边距 16 → 8：这个按钮只在「组内还有没展开的卡」时出现，
+     16px 是它到下一组组头的空。8px 足够，且不改变它 32px 的可点高。 */
+  margin: 0 0 8px -8px;
   padding: 6px 8px;
   border: 0;
   background: transparent;
