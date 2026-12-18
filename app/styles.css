@@ -1159,7 +1159,9 @@ input {
 .sub-scope-text {
   max-width: 1440px;
   margin: 0 auto;
-  padding: 6px 16px 10px;
+  /* 上 6 下 6：入口补到 24px 高后行盒变成 24px，若仍留 10px 下边距整块会多出 4px，
+     把首屏卡片数从 8 压到 7。压掉这 4px，口径区仍是 36px。 */
+  padding: 6px 16px 6px;
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
   color: var(--text-secondary);
@@ -1172,8 +1174,13 @@ input {
 /* 统计口径入口：文字链接，无边框无底色。
    它旁边就是一行事实摘要，做成按钮会与「不要太多胶囊型按钮」冲突。 */
 .sub-scope-more {
+  /* 档 1（行内链接档）：实测曾只有 52×20，低于 24px 硬下限。
+     按《点击目标规范》§5 第 1 项补 min-height: 24px 与 6px 横padding，
+     可点区 64×24 达标；不加边框不加底色，视觉上仍是文字链接。 */
+  display: inline-block;
   margin-left: 8px;
-  padding: 0;
+  padding: 0 6px;
+  min-height: 24px;
   border: 0;
   background: none;
   color: var(--text-muted);
@@ -1183,6 +1190,7 @@ input {
   text-decoration: underline;
   text-underline-offset: 2px;
   white-space: nowrap;
+  vertical-align: middle;
 }
 
 .sub-scope-more:hover {
@@ -1403,7 +1411,11 @@ input {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 20px;
   padding: 4px 0 16px;
-  align-items: start;
+  /* stretch 而不是 start：同一行卡片实测高度 183/151/128/128，
+     底部的「创意工坊」外链因此落在 4 个不同位置（纵向差 73px），
+     读者会以为每张卡的底边在哪都不一样。拉到等高后，外链统一贴底。
+     行高本来就由最高的那张卡决定，所以页面总高不变。 */
+  align-items: stretch;
 }
 
 .sub-card {
@@ -1446,6 +1458,8 @@ input {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  /* 撑满等高卡片的整个高度，让 .sub-foot 能把外链压到底部。 */
+  height: 100%;
 }
 
 .sub-name-btn {
@@ -1560,6 +1574,9 @@ input {
 .sub-foot {
   display: flex;
   justify-content: flex-end;
+  /* 卡片等高后，让外链这一行吃掉剩余空间、把链接压到卡片底部。
+     同一行 4 张卡的外链此前落在 397/398/438/470 四个位置，纵向差 73px。 */
+  margin-top: auto;
 }
 
 /* 工坊外链：全站出现频次最高的可点目标（99 次），原来是 19.2px 高、零横 padding，
@@ -1690,6 +1707,7 @@ input {
   .sub-game-item,
   .sub-workshop,
   .sub-more,
+  .sub-scope-more,
   .detail-back {
     min-height: 44px;
   }
