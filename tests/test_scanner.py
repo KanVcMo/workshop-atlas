@@ -402,9 +402,12 @@ class UnturnedTests(unittest.TestCase):
             )
 
         self.assertIn("Map", record_map.tags)
-        self.assertIn("Asset", record_map.tags)
-        # Spawns 仅在「不含 Config.json」时另计
-        self.assertIn("Spawns", record_map.tags)
+        # 地图自带 Bundles/ 是常态，但 Asset 只在「不是地图」时才打：
+        # 否则 12 个 Unturned 模组会全部带 Asset，「素材」分组等于「全部」。
+        self.assertNotIn("Asset", record_map.tags)
+        # Spawns 同理：地图的 Spawns/ 是地图内部结构，不算独立功能标签。
+        self.assertNotIn("Spawns", record_map.tags)
+        self.assertEqual(record_map.tags, ["Map"])
         self.assertEqual(record_asset.tags, ["Asset"])
 
     def test_staging_layouts_are_discovered(self):

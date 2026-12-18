@@ -839,9 +839,15 @@
       // 这样做的好处是首屏每一张卡都是新信息；想看完整某组时点进该组即可全量展开。
       var modsForGroup = g.mods;
       if (state.subGroup === "all" && !state.subExpand[g.key]) {
-        modsForGroup = g.mods.filter(function (m) {
+        var fresh = g.mods.filter(function (m) {
           return !state.subSeen[m.id];
         });
+        // 去重不能把组掏空。小组（≤ 一行）里的模组若都已在前面组出现过，
+        // 过滤后剩 0 张，用户点「展开」看到的是空白——实测 Unturned 的
+        // 「刷怪点」「本地化」各只有 1 个模组，且都被「素材」组先展示，
+        // 展开即空组。这种情况下退回原列表：宁可同屏重复一次，
+        // 也不能让一个显示着「1」的组点开是空的。
+        modsForGroup = fresh.length ? fresh : g.mods;
       }
 
       // 展开一行，行宽随断点变：4 列放 4 张、3 列放 3 张……

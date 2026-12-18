@@ -234,11 +234,18 @@ def _build_tags(structure: Dict[str, Any]) -> List[str]:
     is_map = structure["hasConfig"] or structure["hasLevelMarkers"]
     if is_map:
         tags.append("Map")
-    if structure["hasBundlesDir"] or structure["assetCategoryDirs"] or structure["hasMasterBundle"]:
+    # 地图自带 Bundles/ 是常态（12 个里 9 张地图都有），若照样打上 Asset，
+    # 「素材」会覆盖 12/12 全部模组，这个分组就等于「全部」，没有区分度。
+    # 所以 Asset 只在「不是地图」时打：地图与素材是两种用途不同的东西。
+    has_asset_payload = (
+        structure["hasBundlesDir"] or structure["assetCategoryDirs"] or structure["hasMasterBundle"]
+    )
+    if has_asset_payload and not is_map:
         tags.append("Asset")
     if structure["hasLocalization"]:
         tags.append("Localization")
-    if structure["hasSpawns"] and not structure["hasConfig"]:
+    # Spawns 同理：地图几乎都有 Spawns/ 与 Terrain/，那是地图内部结构而非独立功能。
+    if structure["hasSpawns"] and not is_map:
         tags.append("Spawns")
     return tags
 
