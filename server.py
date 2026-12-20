@@ -1191,20 +1191,48 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def end_headers(self) -> None:
-        """给静态文件补上禁缓存头。
+        """静态文件一律 no-store：每次刷新都拿到完整的新副本。
 
-        原来只发 Last-Modified，没有 Cache-Control。浏览器对这种情况会用
-        「启发式缓存」（RFC 7234 §4.2.2）：把资源按 Last-Modified 距今时间的
-        10% 当新鲜期自行缓存。本地开发时后果很明显——改了 app.js / styles.css
-        再刷新，拿到的还是旧文件，看起来「根本没改」。
+        这里踩过一个必须记下来的坑。原先只发 Last-Modified、没有 Cache-Control，
+        浏览器按 RFC 7234 §4.2.2 启发式缓存自行兜住，改了文件刷新看不到变化。
+        第一版修法用了 `no-cache, must-revalidate`——允许存、每次回源验证。
+        **这个修法是错的**：no-cache 仍会走 304。实测带 If-Modified-Since
+        请求 styles.css 返回 304 Not Modified，浏览器于是继续用它本地那份。
 
-        这里只给非 /api/ 的响应补；/api/ 走 _json() 自己发 no-store。
-        用 no-cache（不是 no-store）：允许存但每次都要回源验证，
-        这样点刷新一定拿到新内容，也不会每次重下整个 82KB 的 app.js。
+        而如果本地那份是**残缺的**（传输中途断掉、只存了前一部分字节），
+        304 会让这个残缺副本永远无法自愈：
+          - 现象是深色背景生效、卡片布局和标签样式全丢——
+            因为 CSS 只解析了截断点之前的规则，后面的规则根本不存在；
+          - 用户强刷也没用，强刷同样被 304 挡住；
+          - 表现为「改了却像没改」或「页面一半有样式一半没有」。
+        这个状态无法从客户端修回来，只能让服务器拒绝发 304。
+
+        所以改用 no-store：不缓存、不发 304、每次全量重传。
+        本地服务上 82KB 的 app.js 传输在毫秒级，为省这点流量
+        换来一个无法自愈的缓存死锁完全不划算。
         """
         if "/api/" not in self.path:
-            self.send_header("Cache-Control", "no-cache, must-revalidate")
+            self.send_header("Cache-Control", "no-store, must-revalidate")
+            self.send_header("Pragma", "no-cache")
         super().end_headers()
+
+    def send_head(self):  # noqa: D401
+        """静态文件走这里时，剥掉条件请求头，强制走全量响应。
+
+        为什么必须在 send_head 里动手而不是只发 Cache-Control：
+        标准库的 send_head() 会自己读 If-Modified-Since、比对文件 mtime，
+        命中就 `send_response(304)` 并 return None。这一步发生在服务器内部，
+        和 Cache-Control 说什么无关——no-store 只是给浏览器的建议，
+        服务器自己已经把 304 发出去了。
+        带 If-Modified-Since 实测过：styles.css 返回 304。
+
+        去掉请求侧的两个校验头之后，上面那段判断进不去，
+        必然走 send_response(200) 全量发送。实测同样的请求变 200。
+        """
+        for h in ("If-Modified-Since", "If-None-Match"):
+            if h in self.headers:
+                del self.headers[h]
+        return super().send_head()
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
@@ -1271,6 +1299,15 @@ class Handler(SimpleHTTPRequestHandler):
         if path in ("/", ""):
             self.path = "/index.html"
 
+        # 首页里把 styles.css / app.js 的引用改写成带内容哈希的地址。
+        # 作用：浏览器缓存里如果还留着旧版本（尤其是残缺的那份），
+        # 地址变了就必然重新请求，不依赖用户手动强刷。
+        # 这和上面的 no-store + 剥条件请求是两套独立保险，任一命中都能自愈。
+        # 注意：判断必须用 self.path（已被上面改写成 /index.html），
+        # 不能用 path（那是改写前的 / 或空串），否则根路径直接访问不到这里。
+        if self.path == "/index.html":
+            return self._serve_index_with_hashed_assets()
+
         # 浏览器会无条件来要 /favicon.ico，即使页面里已经声明了图标。
         # 这里直接给 204，别让它走静态文件 404 分支（少一次报错、少一处噪音）。
         if path == "/favicon.ico":
@@ -1280,6 +1317,38 @@ class Handler(SimpleHTTPRequestHandler):
             return
 
         return super().do_GET()
+
+    def _serve_index_with_hashed_assets(self) -> None:
+        """读 index.html，把 ./styles.css 与 ./app.js 换成带 ?v=<内容哈希> 的地址。
+
+        哈希只取文件前 1MB 的内容算，够区分版本也避免大文件拖慢。
+        文件读不到时原样返回，不因为这个优化把首页弄挂。
+        """
+        index_path = APP_DIR / "index.html"
+        try:
+            body = index_path.read_bytes()
+        except OSError:
+            self.send_error(404, "index.html 不存在")
+            return
+
+        text = body.decode("utf-8", errors="replace")
+        for asset in ("styles.css", "app.js"):
+            f = APP_DIR / asset
+            try:
+                digest = hashlib.sha1(f.read_bytes()[: 1 << 20]).hexdigest()[:10]
+            except OSError:
+                continue
+            text = text.replace(
+                f'"./{asset}"', f'"./{asset}?v={digest}"'
+            )
+
+        payload = text.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store, must-revalidate")
+        self.end_headers()
+        self.wfile.write(payload)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
