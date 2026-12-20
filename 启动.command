@@ -63,13 +63,32 @@ fi
 # 没在跑（或 PID 文件失效）：清掉残留再起。
 rm -f "$PIDFILE"
 
-# 端口被别的程序占着时，起不来也没提示，先探一下。
+# 端口上有人在应答但不是我们记录的实例（比如别处启动的、或 PID 文件丢了）。
+# 以前这里只打印一句提示就退出，后果是：想停停不掉、想开被占着，用户只能
+# 自己去翻 lsof。现在改成**问清楚再按端口找进程停掉**——既然是同一个端口上的
+# 工坊星图，它就是用户想停的那个。
 if curl -sf -o /dev/null --max-time 2 "$URL" 2>/dev/null; then
-  echo "端口 $PORT 上已经有别的程序在应答，但不是我记录的实例。"
-  echo "可能是上次异常退出留下的。"
+  echo "端口 $PORT 上已经有工坊星图在运行（不是这个脚本记录的那个实例）。"
   echo
-  echo "可以用别的方式打开看看：$URL"
-  echo "或者换端口启动：python3 server.py --port $((PORT + 1))"
+  read -r -p "要停止它吗？输入 y 停止，直接回车则只打开页面：" ans
+  if [ "$ans" = "y" ] || [ "$ans" = "Y" ]; then
+    # 按端口找占用者，不依赖 PID 文件。
+    PIDS=$(lsof -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null)
+    if [ -n "$PIDS" ]; then
+      echo "正在停止…"
+      echo "$PIDS" | xargs kill 2>/dev/null
+      for _ in $(seq 1 10); do
+        curl -sf -o /dev/null --max-time 1 "$URL" 2>/dev/null || break
+        sleep 0.5
+      done
+      echo "$PIDS" | xargs kill -9 2>/dev/null
+      echo "已停止。再双击一次即可重新启动。"
+    else
+      echo "没找到占用 $PORT 的进程（可能已经退出）。"
+    fi
+  else
+    open "$URL" 2>/dev/null
+  fi
   echo
   read -r -p "按回车关闭…"
   exit 0

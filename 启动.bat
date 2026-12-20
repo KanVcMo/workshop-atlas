@@ -52,6 +52,30 @@ if "!ALIVE!"=="1" (
 rem 到达这里：没在跑。清掉失效的 PID 文件再起。
 del "%PIDFILE%" >nul 2>nul
 
+rem 端口上有人在应答但不是我们记录的实例（别处启动的、或 PID 文件丢了）。
+rem 以前这里只提示一句就退出，想停停不掉、想开被占着。
+rem 现在按端口找占用者并问清楚再停，与 macOS 那份脚本行为一致。
+set "PORTBUSY=0"
+curl -sf -o nul --max-time 2 "%URL%" >nul 2>nul
+if not errorlevel 1 set "PORTBUSY=1"
+if "!PORTBUSY!"=="1" (
+  echo 端口 %PORT% 上已经有工坊星图在运行（不是这个脚本记录的那个实例）。
+  echo.
+  set /p "ANS=要停止它吗？输入 y 停止，直接回车则只打开页面："
+  if /I "!ANS!"=="y" (
+    echo 正在停止…
+    for /f "tokens=5" %%q in ('netstat -ano ^| findstr ":%PORT%" ^| findstr "LISTENING"') do (
+      taskkill /PID %%q /F >nul 2>nul
+    )
+    echo 已停止。再双击一次即可重新启动。
+  ) else (
+    start "" "%URL%"
+  )
+  echo.
+  pause
+  exit /b 0
+)
+
 echo 正在启动工坊星图…
 rem pythonw：不产生控制台窗口，服务独立于这个批处理继续跑。
 start "" /b pythonw server.py --port %PORT% >"%LOG%" 2>&1
