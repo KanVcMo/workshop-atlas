@@ -32,3 +32,7 @@ PLAN-V3.md
 __m*.html
 app/_v*.html
 _serve_tmp.py
+
+# 后台常驻启动的运行痕迹
+.server.pid
+.server.log
