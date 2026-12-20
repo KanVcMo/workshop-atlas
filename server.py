@@ -1190,6 +1190,22 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def end_headers(self) -> None:
+        """给静态文件补上禁缓存头。
+
+        原来只发 Last-Modified，没有 Cache-Control。浏览器对这种情况会用
+        「启发式缓存」（RFC 7234 §4.2.2）：把资源按 Last-Modified 距今时间的
+        10% 当新鲜期自行缓存。本地开发时后果很明显——改了 app.js / styles.css
+        再刷新，拿到的还是旧文件，看起来「根本没改」。
+
+        这里只给非 /api/ 的响应补；/api/ 走 _json() 自己发 no-store。
+        用 no-cache（不是 no-store）：允许存但每次都要回源验证，
+        这样点刷新一定拿到新内容，也不会每次重下整个 82KB 的 app.js。
+        """
+        if "/api/" not in self.path:
+            self.send_header("Cache-Control", "no-cache, must-revalidate")
+        super().end_headers()
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
