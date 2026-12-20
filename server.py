@@ -1351,7 +1351,30 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(payload)
 
 
+def _force_utf8_stdio() -> None:
+    """Windows 上把标准输出/错误强制成 UTF-8。
+
+    为什么必须做：Windows 控制台默认代码页是 GBK(936)。本程序大量 print 中文
+    （「正在扫描本机模组…」「工坊星图已启动」），这些字符串里有 GBK 编不出来的
+    字符时，print 会抛 UnicodeEncodeError 并**直接终止进程**。
+    现象是双击启动后窗口闪一下就没了、或者扫到一半就退出，日志里只有一条
+    UnicodeEncodeError，用户完全看不出是编码问题。
+
+    注意 chcp 65001 只改控制台代码页，不改 Python 已绑定的编码，
+    所以启动脚本里的 chcp 挡不住这个——必须在 Python 侧自己设。
+    出错时降级为 replace，宁可显示成问号也不让程序死掉。
+    """
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    _force_utf8_stdio()
     parser = argparse.ArgumentParser(description="工坊星图本地后台")
     parser.add_argument("--port", type=int, default=4173)
     parser.add_argument("--host", default="127.0.0.1")

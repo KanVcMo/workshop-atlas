@@ -1,27 +1,33 @@
 #!/bin/bash
-# macOS / Linux 双击启动（后台常驻）
-# 第一次运行如果提示「无法打开」，右键点它 → 打开 → 仍要打开。
+# 工坊星图 · macOS 双击启动
 #
-# 行为：双击 → 后台起服务 → 浏览器自动打开 → 这个窗口可以关掉，服务继续跑。
-# 再双击一次就是停止。判断依据是 PID 文件 + 端口健康检查，不靠记忆。
+# 这个脚本的目标是：双击一次，服务在后台一直跑，你可以关掉终端窗口。
+# 再双击一次就是停止（会问你要不要停）。
+#
+# 为什么不用 python3 server.py 直接前台跑：那个窗口一关服务就死，
+# 于是每次想看页面都得重新双击，而且经常是「昨天还好好的今天打不开」。
+#
+# 实现方式：用 nohup + disown 让进程脱离这个 shell 的进程组，
+# 再靠 PID 文件记录状态。不依赖 launchd（沙箱里注册不进去）。
+
 cd "$(dirname "$0")" || exit 1
 
-PIDFILE=".server.pid"
 PORT=4173
 URL="http://127.0.0.1:$PORT/"
-LOG=".server.log"
+PIDFILE=".atlas-$PORT.pid"
+LOG=".atlas-$PORT.log"
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "没有找到 python3。"
-  echo "macOS 可在终端执行：xcode-select --install（装完再双击本文件）"
+  echo "macOS 可执行：xcode-select --install"
   echo
   read -r -p "按回车关闭…"
   exit 1
 fi
 
-# 服务是否活着：先看 PID 文件里的进程在不在，再打一次端口确认能应答。
-# 只看 PID 不够——进程可能卡死但没退出，那种情况下要杀掉重起。
-is_running() {
+# 活着判断：PID 存在 + 进程存在 + 端口真的能应答。
+# 只看 PID 不够——进程可能卡住但没退出。
+is_up() {
   [ -f "$PIDFILE" ] || return 1
   local pid
   pid=$(cat "$PIDFILE" 2>/dev/null)
@@ -31,37 +37,57 @@ is_running() {
   return 0
 }
 
-if is_running; then
-  echo "工坊星图已经在运行：$URL"
-  echo "这次双击当作「停止」。"
+if is_up; then
+  echo "工坊星图正在运行：$URL"
   echo
-  pid=$(cat "$PIDFILE")
-  kill "$pid" 2>/dev/null
-  # 给它 5 秒体面退出，不退再强杀，避免残留占住端口。
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.5
-  done
-  kill -9 "$pid" 2>/dev/null
-  rm -f "$PIDFILE"
-  echo "已停止。下次要开，再双击这个文件。"
+  read -r -p "要停止它吗？输入 y 停止，直接回车则保持不变：" ans
+  if [ "$ans" = "y" ] || [ "$ans" = "Y" ]; then
+    pid=$(cat "$PIDFILE")
+    kill "$pid" 2>/dev/null
+    for _ in $(seq 1 10); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.5
+    done
+    kill -9 "$pid" 2>/dev/null
+    rm -f "$PIDFILE"
+    echo "已停止。"
+  else
+    echo "保持运行。"
+    open "$URL" 2>/dev/null
+  fi
   echo
   read -r -p "按回车关闭…"
   exit 0
 fi
 
-# 到达这里：PID 文件不存在、或进程已不在。顺手清掉失效的 PID 文件。
+# 没在跑（或 PID 文件失效）：清掉残留再起。
 rm -f "$PIDFILE"
 
+# 端口被别的程序占着时，起不来也没提示，先探一下。
+if curl -sf -o /dev/null --max-time 2 "$URL" 2>/dev/null; then
+  echo "端口 $PORT 上已经有别的程序在应答，但不是我记录的实例。"
+  echo "可能是上次异常退出留下的。"
+  echo
+  echo "可以用别的方式打开看看：$URL"
+  echo "或者换端口启动：python3 server.py --port $((PORT + 1))"
+  echo
+  read -r -p "按回车关闭…"
+  exit 0
+fi
+
 echo "正在启动工坊星图…"
-# nohup + 后台：终端窗口关掉也不影响。日志落到 .server.log，出问题时能看到。
-nohup python3 server.py --port "$PORT" >"$LOG" 2>&1 &
+
+# nohup：忽略 SIGHUP，关掉终端不会杀掉它。
+# 两段重定向：把标准输入断开、输出进日志。
+# disown：从当前 shell 的任务表里摘掉，shell 退出时不会连带杀掉。
+nohup python3 server.py --port "$PORT" --no-open >"$LOG" 2>&1 </dev/null &
 NEWPID=$!
+disown "$NEWPID" 2>/dev/null || true
 echo "$NEWPID" >"$PIDFILE"
 
-# 最多等 10 秒，确认端口真的起来了再报成功（首次启动要扫描，可能慢）。
+# 最多等 12 秒确认真起来了（首次启动要扫描，可能慢）。
 ready=0
-for _ in $(seq 1 20); do
+for _ in $(seq 1 24); do
   if curl -sf -o /dev/null --max-time 2 "$URL" 2>/dev/null; then
     ready=1
     break
@@ -72,18 +98,19 @@ done
 echo
 if [ "$ready" -eq 1 ]; then
   echo "已启动：$URL"
-  echo "这个窗口可以直接关掉，服务会继续在后台运行。"
   echo
-  echo "要停止：再双击一次这个文件。"
-  echo "看日志：$LOG"
-  open "$URL" 2>/dev/null || echo "（没能自动打开浏览器，请手动输入上面那个地址）"
+  echo "这个窗口可以直接关掉，服务会继续在后台运行。"
+  echo "要停止：再双击一次这个文件，按提示输入 y。"
+  echo
+  echo "日志：$LOG"
+  open "$URL" 2>/dev/null || echo "（没能自动打开浏览器，请手动输入上面的地址）"
 else
-  echo "启动似乎没成功。以下是 $LOG 的最后几行："
+  echo "启动没成功。日志最后几行："
   echo "----------------------------------------"
-  tail -n 20 "$LOG" 2>/dev/null
+  tail -n 25 "$LOG" 2>/dev/null
   echo "----------------------------------------"
-  echo "常见原因：端口 $PORT 被别的程序占用了。"
-  echo "换端口启动：python3 server.py --port $((PORT + 1))"
+  echo "常见原因：端口 $PORT 被占用。换端口：python3 server.py --port $((PORT + 1))"
+  rm -f "$PIDFILE"
 fi
 
 echo

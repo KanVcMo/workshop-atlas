@@ -36,3 +36,8 @@ _serve_tmp.py
 # 后台常驻启动的运行痕迹
 .server.pid
 .server.log
+
+# 双击启动脚本的运行痕迹（含按端口区分的变体）
+.atlas-*.pid
+.atlas-*.log
+.server-*.pid
