@@ -41,3 +41,4 @@ _serve_tmp.py
 .atlas-*.pid
 .atlas-*.log
 .server-*.pid
+out/
