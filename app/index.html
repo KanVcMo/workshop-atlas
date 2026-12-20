@@ -13,6 +13,36 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231f6078'/%3E%3Cpath d='M9 22 L16 10 L23 22' stroke='%23ffffff' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='9' cy='22' r='2.6' fill='%23ffffff'/%3E%3Ccircle cx='16' cy='10' r='2.6' fill='%23ffffff'/%3E%3Ccircle cx='23' cy='22' r='2.6' fill='%23ffffff'/%3E%3C/svg%3E"
     />
     <link rel="stylesheet" href="./styles.css" />
+    <!-- 样式表兜底：CSS 请求失败时页面会退化成无样式的纯文字，看起来像「程序坏了」，
+         实际只是少了一个文件。这段脚本在 CSS 加载完成后检测是否生效，
+         没生效就在顶部插一条说明，不让用户对着裸 HTML 猜。
+         判断依据用 computedStyle：能读到伪元素样式说明 CSS 至少解析过，
+         比监听 onerror 更可靠（onerror 在部分缓存命中场景不触发）。 -->
+    <script>
+      (function () {
+        function checkCss() {
+          var probe = document.querySelector(".topbar");
+          if (!probe) return;
+          var bg = getComputedStyle(probe).backgroundColor;
+          // 未加载 CSS 时 .topbar 没有背景色，计算值是 transparent
+          if (bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)") return;
+          var bar = document.createElement("div");
+          bar.setAttribute("role", "alert");
+          bar.style.cssText =
+            "position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;" +
+            "border-bottom:1px solid #ffe69c;padding:10px 16px;font:14px/1.6 system-ui,sans-serif;" +
+            "text-align:center";
+          bar.textContent =
+            "样式表没有加载成功，页面现在是未排版状态。刷新一次通常就好；若反复出现，说明服务已停止，双击「启动.command」重新开始。";
+          document.body.insertBefore(bar, document.body.firstChild);
+        }
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", checkCss);
+        } else {
+          checkCss();
+        }
+      })();
+    </script>
   </head>
   <body>
     <header class="topbar">
