@@ -1,18 +1,40 @@
 工坊星图 · 迁移到台式机
 ========================
 
-一、怎么用
-----------
-1. 解压到任意位置（例如 D:\工坊），路径带中文也没问题。
-2. 删掉 data/cache/atlas.json
-   这是旧机器（Mac）的扫描结果。不删的话，界面会显示旧模组列表。
-   data/cache/translate/ 和 titles.json 可以留着，它们跟机器无关，
-   留着能让中文译名直接可用。
-3. 双击 启动.bat
+一、怎么拿过去
+--------------
+两条路，选一条。
+
+路 A：从 GitHub 下载（不用 U 盘）
+  仓库地址：https://github.com/KanVcMo/workshop-atlas
+  装过 Git 的话在命令行：
+      git clone https://github.com/KanVcMo/workshop-atlas.git D:\工坊
+  没装 Git 就打开上面那个网页，点 Code → Download ZIP，解压。
+  两种都一样，拿到之后继续看第二节。
+
+路 B：直接拷目录
+  把整个文件夹拷到 U 盘再拷到台式机，路径随意（例如 D:\工坊）。
+  拷的时候把这几样排掉，它们是旧机器的运行痕迹：
+      .server.log  .atlas-*.log  .atlas-*.pid  .server.pid  __pycache__
+
+二、拿到之后第一件事：删旧缓存
+------------------------------
+删掉 data/cache/atlas.json
+
+  这是旧机器（Mac）的扫描结果。不删的话，界面会显示旧模组列表。
+  data/cache/translate/ 和 titles.json 可以留着，它们跟机器无关，
+  留着能让中文译名直接可用。
+  走 GitHub 那条路也照样要删——仓库里那份是示例数据。
+
+三、启动
+--------
+双击 启动.bat
 
 然后浏览器会自动打开 http://127.0.0.1:4173/
+那个黑窗口可以直接关掉，服务会在后台继续跑。
+要停止：再双击一次 启动.bat
 
-二、第一次会慢
+四、第一次会慢
 --------------
 台式机模组多，第一次启动要全量扫描。Unturned 一个模组就要遍历近
 3000 个文件，所以可能是十几秒到一分钟。界面上有进度条，不是卡死。
@@ -20,12 +42,13 @@
 
 想手动触发重扫：python server.py --scan
 
-三、需要装什么
+五、需要装什么
 --------------
 只有 Python 3.9 或更高。不需要 pip install、不需要 Node、不需要编译。
 安装时务必勾选 "Add Python to PATH"。
+走 GitHub 那条路如果选 git clone，还需要 Git（Git for Windows）。
 
-四、出问题怎么看
+六、出问题怎么看
 ----------------
 1. 窗口闪一下就没了
    → 大概率是 Python 没装好或没加进 PATH。在命令行敲 python --version 验证。
@@ -40,15 +63,7 @@
 
 日志在同目录的 .server.log
 
-五、不要一起拷的东西
---------------------
-.server.log / .atlas-*.log      旧机器的运行日志
-.atlas-*.pid / .server.pid      PID 文件，指向不存在的旧进程
-__pycache__/                    字节码缓存，跨机器无意义
-
-这些在压缩包里本来就没有，如果你手动拷整个目录，记得排掉。
-
-六、里面有什么
+七、里面有什么
 --------------
 server.py            本地服务 + 扫描调度 + 翻译 + 订阅读取
 atlas_scanner/       扫描器（Starbound / Unturned / GMod / tModLoader）
@@ -57,8 +72,24 @@ data/cache/          缓存（记得删 atlas.json）
 docs/                设计规范（可看可不看）
 tests/               单元测试，python -m unittest discover -s tests
 
-七、隐私
+八、两台机器都要改的时候
+------------------------
+都在 main 分支上，不用管别的分支。
+
+  改之前先拉：  git pull
+  改完推上去：  git add -A
+                git commit -m "说明这次改了什么"
+                git push
+
+忘了 pull 直接改，push 会被拒。那时先 git pull 再 git push。
+两个文件同时改到一处会冲突，命令行里会提示哪个文件，
+打开找 <<<<<<< 那几行，留下要的、删掉不要的，再 add/commit/push。
+
+九、隐私
 --------
 所有数据留在本机。扫描、依赖分析、界面渲染都不联网。
 联网的只有两处且都可不使用：Steam Web API（取标题/封面）、翻译接口。
 缓存命中时不发请求。
+
+仓库里 data/cache/ 那份是示例数据，只有模组标题和工坊 ID
+（本来就是公开信息），不含任何个人路径。

@@ -106,7 +106,29 @@ Unturned 有两个别处没有的特点，代码里专门处理过：
 | 模组数量 | 大幅增加 | 扫描时间随之变长（见下） |
 | `data/cache/atlas.json` | **必须删掉** | 里面是旧机器的扫描结果，不删会显示旧数据 |
 
-### 迁移步骤
+### 迁移步骤（两条路，选一条）
+
+#### 路线 A：用 GitHub（推荐，不用 U 盘、不会漏文件）
+
+仓库是公开的：<https://github.com/KanVcMo/workshop-atlas>
+
+台式机上先装 Git（Windows 装 Git for Windows，`git --version` 能出版本即可），然后：
+
+```bat
+git clone https://github.com/KanVcMo/workshop-atlas.git D:\工坊
+cd /d D:\工坊
+del data\cache\atlas.json
+启动.bat
+```
+
+不想装 Git 也行：打开仓库页面 → `Code` → `Download ZIP` → 解压 →
+删 `data\cache\atlas.json` → 双击 `启动.bat`。效果一样。
+
+**两台机器都改了怎么办**：在台式机上先 `git pull`，改完
+`git add -A && git commit -m "..." && git push`。Mac 上下次做之前也先
+`git pull`。不用管分支，都在 `main` 上。
+
+#### 路线 B：拷目录
 
 1. **拷贝整个目录**到台式机，路径随意（例如 `D:\工坊`）。
 2. **删掉旧缓存**：`data/cache/atlas.json`。这是旧机器的扫描快照，
@@ -115,6 +137,8 @@ Unturned 有两个别处没有的特点，代码里专门处理过：
    它们与机器无关。
 3. **双击 `启动.bat`**（Windows）。首次启动会自动全量扫描。
 4. 看界面右上角的模组总数对不对。
+
+两条路都要删 `data/cache/atlas.json`——这一步别省。
 
 ### 首次扫描会很慢
 
